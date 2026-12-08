@@ -1,0 +1,8 @@
+# Wayland: the compositor socket only, not all of $XDG_RUNTIME_DIR.
+services:
+  blender-mcp:
+    environment:
+      - WAYLAND_DISPLAY=${WAYLAND_DISPLAY}
+      - XDG_RUNTIME_DIR=/run/user/${HOST_UID}
+    volumes:
+      - ${XDG_RUNTIME_DIR}/${WAYLAND_DISPLAY}:/run/user/${HOST_UID}/${WAYLAND_DISPLAY}

@@ -1,19 +1,18 @@
-FROM ubuntu:24.04
+# Stages: runtime -> blender, bridge, addon -> final.
+# Only `final` depends on the host user and the INSTALL_* toggles, so
+# changing them never re-downloads Blender or rebuilds the bridge.
 
 ARG BLENDER_VERSION=5.2.2
-ARG BLENDER_MAJOR_MINOR=5.2
 ARG MCP_VERSION=1.0.3
 
+# --- runtime: shared base (graphics libs, Python for the bridge venv) ---
+FROM ubuntu:24.04 AS runtime
 ENV DEBIAN_FRONTEND=noninteractive
-ENV BLENDER_VERSION=${BLENDER_VERSION}
-ENV BLENDER_URL=https://download.blender.org/release/Blender5.2/blender-${BLENDER_VERSION}-linux-x64.tar.xz
 
-# 1. Install system runtime graphics stack & dev dependencies
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    curl \
-    unzip \
-    xz-utils \
     ca-certificates \
+    curl \
+    python3 \
     libegl1 \
     libgl1 \
     libgl1-mesa-dri \
@@ -39,48 +38,124 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libasound2t64 \
     && rm -rf /var/lib/apt/lists/*
 
-# 2. Download and unpack official Blender binaries
-RUN mkdir -p /opt/blender && \
-    curl -sSL ${BLENDER_URL} | tar -xJ -C /opt/blender --strip-components=1
+# No sound device: send ALSA to a null sink instead of erroring
+RUN printf 'pcm.!default { type null }\n' > /etc/asound.conf
 
 ENV PATH="/opt/blender:${PATH}"
+# Outside $HOME so home mounts don't hide prefs/extensions
+ENV BLENDER_USER_RESOURCES=/opt/blender-user
 
-# 3. Clone and install the latest Blender MCP Add-on into system scripts
-RUN mkdir -p /tmp/mcp_addon && \
-    curl -fSL "https://projects.blender.org/lab/blender_mcp/releases/download/v${MCP_VERSION}/mcp-${MCP_VERSION}.zip?repository=https%3A%2F%2Flab.blender.org%2F&blender_version_min=5.1.0" \
-      -o /tmp/mcp_addon/mcp.zip && \
-    blender --command extension validate /tmp/mcp_addon/mcp.zip && \
-    blender --command extension install-file \
-      -r user_default \
-      -e \
-      /tmp/mcp_addon/mcp.zip && \
-    blender --command extension list && \
-    rm -rf /tmp/mcp_addon
+# --- blender: download and unpack (release folder is major.minor) ---
+FROM runtime AS blender
+ARG BLENDER_VERSION
+RUN apt-get update && apt-get install -y --no-install-recommends xz-utils \
+    && curl -fsSL -o /tmp/blender.tar.xz \
+       "https://download.blender.org/release/Blender${BLENDER_VERSION%.*}/blender-${BLENDER_VERSION}-linux-x64.tar.xz" \
+    && mkdir -p /opt/blender \
+    && tar -xJf /tmp/blender.tar.xz -C /opt/blender --strip-components=1 \
+    && rm /tmp/blender.tar.xz
 
-WORKDIR /workspace
-
-# 4. Bake Blender preferences of startup_init.py
-COPY startup_init.py entrypoint.sh /opt/
-RUN chmod +x /opt/entrypoint.sh && \
-    blender --background --python /opt/startup_init.py
-
-# 5. Install the Blender MCP bridge server (pip + venv, pinned to MCP_VERSION)
+# --- bridge: blender-mcp venv from the pinned tag ---
+FROM runtime AS bridge
+ARG MCP_VERSION
 RUN apt-get update && apt-get install -y --no-install-recommends \
-        python3 \
-        python3-venv \
-        python3-pip \
-        git \
+        python3-venv python3-pip git \
     && python3 -m venv /opt/blender-mcp-venv \
     && /opt/blender-mcp-venv/bin/pip install --no-cache-dir \
         "blender-mcp @ git+https://projects.blender.org/lab/blender_mcp.git@v${MCP_VERSION}#subdirectory=mcp" \
-    && ln -s /opt/blender-mcp-venv/bin/blender-mcp /usr/local/bin/blender-mcp \
-    && blender-mcp --help \
-    && apt-get purge -y git \
-    && apt-get autoremove -y \
-    && rm -rf /var/lib/apt/lists/*
+    && /opt/blender-mcp-venv/bin/blender-mcp --help
 
-# 6. Install opencode
-RUN curl -fsSL https://opencode.ai/v2/install | bash
+# --- addon: install the MCP extension and bake prefs into /opt/blender-user ---
+FROM runtime AS addon
+ARG MCP_VERSION
+COPY --from=blender /opt/blender /opt/blender
+COPY startup_init.py /opt/startup_init.py
+RUN curl -fsSL "https://projects.blender.org/lab/blender_mcp/releases/download/v${MCP_VERSION}/mcp-${MCP_VERSION}.zip?repository=https%3A%2F%2Flab.blender.org%2F&blender_version_min=5.1.0" \
+        -o /tmp/mcp.zip \
+    && blender --command extension validate /tmp/mcp.zip \
+    && blender --command extension install-file -r user_default -e /tmp/mcp.zip \
+    && blender --command extension list \
+    && blender --background --python /opt/startup_init.py \
+    && rm -f /tmp/mcp.zip
 
-# Container startup: re-apply prefs with GPU present, audit GPU, launch GUI.
+# --- final ---
+FROM runtime AS final
+ARG BLENDER_VERSION
+ARG MCP_VERSION
+
+LABEL org.opencontainers.image.title="blender-mcp-sandbox" \
+      org.opencontainers.image.description="Blender ${BLENDER_VERSION} with the Blender MCP add-on ${MCP_VERSION}, OpenCode and Claude Code" \
+      org.opencontainers.image.source="https://github.com/NokisDemox/blender-mcp-sandbox" \
+      org.opencontainers.image.licenses="MIT"
+
+ENV BLENDER_VERSION=${BLENDER_VERSION}
+
+COPY --from=blender /opt/blender /opt/blender
+COPY --from=bridge /opt/blender-mcp-venv /opt/blender-mcp-venv
+RUN ln -s /opt/blender-mcp-venv/bin/blender-mcp /usr/local/bin/blender-mcp
+
+ARG INSTALL_GIT=1
+RUN if [ "${INSTALL_GIT}" = "1" ]; then \
+        apt-get update && apt-get install -y --no-install-recommends git less \
+        && rm -rf /var/lib/apt/lists/*; \
+    else \
+        echo "--> Skipping git (INSTALL_GIT=${INSTALL_GIT})"; \
+    fi
+
+# Host-matching user, same home path; no sudo (root: make rootshell).
+# Not named UID/GID: $UID is read-only in bash.
+ARG USER_NAME=blender
+ARG USER_UID=1000
+ARG USER_GID=1000
+ARG USER_HOME=/home/blender
+
+# ubuntu:24.04 ships user "ubuntu" on UID 1000
+RUN userdel -r ubuntu 2>/dev/null || true \
+    && (getent group "${USER_GID}" >/dev/null || groupadd -g "${USER_GID}" "${USER_NAME}") \
+    && useradd -m -d "${USER_HOME}" -u "${USER_UID}" -g "${USER_GID}" -s /bin/bash "${USER_NAME}" \
+    && mkdir -p \
+        "${USER_HOME}/.claude" \
+        "${USER_HOME}/.config/opencode" \
+        "${USER_HOME}/.local/share/opencode" \
+        "${USER_HOME}/.local/state/opencode" \
+        "${USER_HOME}/.cache" \
+        "/run/user/${USER_UID}" \
+        /workspace \
+    && chown -R "${USER_UID}:${USER_GID}" "${USER_HOME}" "/run/user/${USER_UID}" /workspace \
+    && chmod 0700 "/run/user/${USER_UID}" \
+    && echo '[ -r /opt/shell-banner.sh ] && . /opt/shell-banner.sh' >> "${USER_HOME}/.bashrc"
+
+COPY --from=addon --chown=${USER_UID}:${USER_GID} /opt/blender-user /opt/blender-user
+
+USER ${USER_UID}:${USER_GID}
+ENV HOME=${USER_HOME}
+ENV PATH="${USER_HOME}/.local/bin:${USER_HOME}/.opencode/bin:${PATH}"
+WORKDIR /workspace
+
+# AI clients (empty version = latest)
+ARG INSTALL_OPENCODE=1
+ARG OPENCODE_VERSION=
+RUN if [ "${INSTALL_OPENCODE}" = "1" ]; then \
+        curl -fsSL -o /tmp/opencode-install https://opencode.ai/v2/install \
+        && VERSION="${OPENCODE_VERSION}" bash /tmp/opencode-install --no-modify-path \
+        && rm /tmp/opencode-install \
+        && opencode --version; \
+    else \
+        echo "--> Skipping OpenCode (INSTALL_OPENCODE=${INSTALL_OPENCODE})"; \
+    fi
+
+ARG INSTALL_CLAUDE=1
+ARG CLAUDE_VERSION=
+RUN if [ "${INSTALL_CLAUDE}" = "1" ]; then \
+        curl -fsSL -o /tmp/claude-install https://claude.ai/install.sh \
+        && bash /tmp/claude-install ${CLAUDE_VERSION} \
+        && rm /tmp/claude-install \
+        && claude --version; \
+    else \
+        echo "--> Skipping Claude Code (INSTALL_CLAUDE=${INSTALL_CLAUDE})"; \
+    fi
+
+# Last, so script edits don't invalidate the client layers
+COPY --chmod=0755 startup_init.py entrypoint.sh shell-banner.sh /opt/
+
 ENTRYPOINT ["/opt/entrypoint.sh"]
