@@ -1,0 +1,5 @@
+# AI_CONFIG=host: git identity only; no keys, push from the host.
+services:
+  blender-mcp:
+    volumes:
+      - ${HOST_HOME}/.gitconfig:${HOST_HOME}/.gitconfig:ro

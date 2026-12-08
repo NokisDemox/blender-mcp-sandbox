@@ -1,22 +1,9 @@
-"""Blender first-boot / every-boot configuration (idempotent).
+"""Idempotent Blender prefs bootstrap, run at build and every container start.
 
-Run headless: ``blender --background --python /opt/startup_init.py``.
-
-What it configures (all guarded, safe to re-run):
-  1. System -> Allow Online Access (required by the MCP add-on autostart).
-  2. Enables the ``blender_mcp_addon`` extension (installed at image build).
-  3. MCP add-on prefs: host ``localhost``, port ``10800`` (matches
-     ``docker-compose.yml`` mapping and ``BLENDER_MCP_PORT``), autostart on.
-  4. Cycles: compute device ``CUDA``; enables every CUDA/OPTIX device found.
-     On machines without a visible GPU the device list is empty and this
-     step is a no-op (CPU fallback) -- NOT a failure.
-  5. Workspace defaults: render output -> ``/workspace/renders`` (created
-     if missing). Note: Blender has no "default open folder" preference;
-     Open/Save dialogs start in the process working directory, which
-     ``entrypoint.sh`` pins to ``/workspace`` via ``cd``.
-  6. Saves ``userpref.blend`` so everything persists for the GUI session.
-
-Exit code is 1 when a critical step fails, so image builds break loudly.
+Usage: ``blender --background --python /opt/startup_init.py``.
+Sets online access, enables the MCP add-on (localhost:10800, autostart),
+CUDA/OptiX devices (no GPU = CPU fallback, not a failure), render output
+``/workspace/renders``, then saves userprefs. Exits 1 on any failure.
 """
 
 import os

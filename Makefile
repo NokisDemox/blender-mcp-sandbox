@@ -1,91 +1,190 @@
-# Project Variables
-PROJECT_NAME ?= blender_mcp_sandbox
-BLENDER_VERSION ?= 5.2.2
-MCP_VERSION ?= 1.0.3
-DISPLAY_SERVER ?= wayland
+# ---------------------------------------------------------------------------
+# User settings
+# ---------------------------------------------------------------------------
+PROJECT_NAME     ?= blender_mcp_sandbox
+BLENDER_VERSION  ?= 5.2.2
+MCP_VERSION      ?= 1.0.3
+AI_CONFIG        ?= host
 
-# Auto-detect Container Engine (Podman preferred, fallback to Docker)
+INSTALL_GIT      ?= 1
+INSTALL_OPENCODE ?= 1
+INSTALL_CLAUDE   ?= 1
+OPENCODE_VERSION ?=
+CLAUDE_VERSION   ?=
+# Subfolder of /workspace for shell / opencode / claude (e.g. P=chair).
+P                ?=
+
+# ---------------------------------------------------------------------------
+# Internals
+# ---------------------------------------------------------------------------
 CONTAINER_ENGINE ?= $(shell command -v podman 2>/dev/null || command -v docker 2>/dev/null)
+ENGINE_NAME      := $(notdir $(firstword $(CONTAINER_ENGINE)))
+ifeq ($(ENGINE_NAME),podman)
 COMPOSE_ENGINE   ?= $(shell command -v podman-compose 2>/dev/null || echo "$(CONTAINER_ENGINE) compose")
+else
+COMPOSE_ENGINE   ?= $(CONTAINER_ENGINE) compose
+endif
+CONTAINER        := $(PROJECT_NAME)
+IMAGE            := $(PROJECT_NAME):latest
+WORKDIR          := $(patsubst %/,%,/workspace/$(strip $(P)))
+XHOST_USER       := SI:localuser:$(shell id -un)
 
-# Compose Command Wrapper
-COMPOSE_CMD := COMPOSE_PROJECT_NAME=$(PROJECT_NAME) $(COMPOSE_ENGINE)
+ifeq ($(filter $(AI_CONFIG),host isolated),)
+$(error AI_CONFIG must be 'host' or 'isolated' (got '$(AI_CONFIG)'))
+endif
+
+export PROJECT_NAME BLENDER_VERSION MCP_VERSION AI_CONFIG
+export INSTALL_GIT INSTALL_OPENCODE INSTALL_CLAUDE OPENCODE_VERSION CLAUDE_VERSION
+export HOST_USER := $(shell id -un)
+export HOST_UID  := $(shell id -u)
+export HOST_GID  := $(shell id -g)
+export HOST_HOME := $(HOME)
+
+# base + engine + display + mode
+COMPOSE_FILES := -f compose/base.yml
+ifeq ($(ENGINE_NAME),podman)
+COMPOSE_FILES += -f compose/podman.yml
+endif
+ifneq ($(WAYLAND_DISPLAY),)
+COMPOSE_FILES += -f compose/wayland.yml
+endif
+ifneq ($(DISPLAY),)
+COMPOSE_FILES += -f compose/x11.yml
+endif
+ifeq ($(AI_CONFIG),host)
+COMPOSE_FILES += -f compose/hostconfig.yml
+export CLAUDE_CONFIG_SRC   := $(HOME)/.claude
+export OPENCODE_CONFIG_SRC := $(HOME)/.config/opencode
+export OPENCODE_DATA_SRC   := $(HOME)/.local/share/opencode
+endif
+
+COMPOSE_CMD := COMPOSE_PROJECT_NAME=$(PROJECT_NAME) $(COMPOSE_ENGINE) $(COMPOSE_FILES)
+
+define require_running
+	@$(CONTAINER_ENGINE) container inspect -f '{{.State.Running}}' $(CONTAINER) 2>/dev/null | grep -q true \
+		|| { echo "$(CONTAINER) is not running: run 'make up' or 'make start'."; exit 1; }
+endef
+
+define run_interactive
+	$(require_running)
+	@$(CONTAINER_ENGINE) exec -it -e TERM -w $(WORKDIR) $(CONTAINER) $1
+endef
+
+# Pre-create host dirs (else owned by root); seed ~/.claude/.claude.json once
+define prepare_host_config
+	@mkdir -p $(HOME)/.claude $(HOME)/.config/opencode $(HOME)/.local/share/opencode
+	@touch $(HOME)/.gitconfig
+	@[ -f $(HOME)/.claude/.claude.json ] || cp $(HOME)/.claude.json $(HOME)/.claude/.claude.json 2>/dev/null || true
+endef
 
 .DEFAULT_GOAL := help
-.PHONY: up down rebuild ps purge audit help shell
+.PHONY: build up start stop down rebuild ps logs config blender shell rootshell opencode claude audit purge help
 
-#@ Environment & Container Management
+#@ Lifecycle
 
-## Spin up the Blender environment in background mode (via podman-compose)
+## Build the image
+build:
+ifeq ($(AI_CONFIG),host)
+	$(prepare_host_config)
+endif
+	$(COMPOSE_CMD) build
+
+## Create and start the container, then audit the GPU
 up:
-	@echo "--> Starting $(PROJECT_NAME) in $(DISPLAY_SERVER) mode..."
-	@xhost +local: > /dev/null 2>&1 || true
-	BLENDER_VERSION=$(BLENDER_VERSION) MCP_VERSION=$(MCP_VERSION) DISPLAY_SERVER=$(DISPLAY_SERVER) $(COMPOSE_CMD) up -d
-	$(MAKE) audit
+ifeq ($(AI_CONFIG),host)
+	$(prepare_host_config)
+endif
+	@current=$$($(CONTAINER_ENGINE) container inspect -f '{{ index .Config.Labels "sandbox.ai-config" }}' $(CONTAINER) 2>/dev/null); \
+	if [ -n "$$current" ] && [ "$$current" != "$(AI_CONFIG)" ]; then \
+		echo "$(CONTAINER) was created with AI_CONFIG=$$current: run 'make down' first."; exit 1; \
+	fi
+	@if [ -n "$$DISPLAY" ] && command -v xhost >/dev/null; then xhost +$(XHOST_USER) >/dev/null; fi
+	$(COMPOSE_CMD) up -d
+	@$(MAKE) --no-print-directory audit
 
-## Stop and remove running project containers
+## Start the existing container
+start:
+	$(CONTAINER_ENGINE) start $(CONTAINER)
+
+## Stop the container (kept)
+stop:
+	$(CONTAINER_ENGINE) stop $(CONTAINER)
+
+## Remove the container (volumes and host configs are kept)
 down:
-	@echo "--> Stopping $(PROJECT_NAME)..."
 	$(COMPOSE_CMD) down
+	@if [ -n "$$DISPLAY" ] && command -v xhost >/dev/null; then xhost -$(XHOST_USER) >/dev/null; fi
 
-## Stop containers and force a clean image rebuild without cache
+## Rebuild the image without cache and recreate the container
 rebuild: down
-	@echo "--> Rebuilding $(PROJECT_NAME) image from scratch (no cache)..."
-	BLENDER_VERSION=$(BLENDER_VERSION) MCP_VERSION=$(MCP_VERSION) DISPLAY_SERVER=$(DISPLAY_SERVER) $(COMPOSE_CMD) build --no-cache
-	$(MAKE) up
+	$(COMPOSE_CMD) build --no-cache
+	@$(MAKE) --no-print-directory up
 
-## Display container execution status for this project
+## Show the container status
 ps:
-	@echo "--> Running containers for $(PROJECT_NAME):"
-	podman ps --filter "label=io.podman.compose.project=$(PROJECT_NAME)"
+	$(CONTAINER_ENGINE) ps -a --filter "name=$(CONTAINER)"
 
-#@ Development & Debugging
+## Follow the container log
+logs:
+	$(CONTAINER_ENGINE) logs -f $(CONTAINER)
 
-## Open an interactive bash shell inside the running container
+## Print the settings in use
+config:
+	@echo "engine        $(ENGINE_NAME) ($(COMPOSE_ENGINE))"
+	@echo "container     $(CONTAINER) (image $(IMAGE))"
+	@echo "user          $(HOST_USER) $(HOST_UID):$(HOST_GID) $(HOST_HOME)"
+	@echo "AI_CONFIG     $(AI_CONFIG)"
+	@echo "blender       $(BLENDER_VERSION), MCP $(MCP_VERSION)"
+	@echo "install       git=$(INSTALL_GIT) opencode=$(INSTALL_OPENCODE)$(if $(OPENCODE_VERSION),@$(OPENCODE_VERSION)) claude=$(INSTALL_CLAUDE)$(if $(CLAUDE_VERSION),@$(CLAUDE_VERSION))"
+	@echo "display       wayland=$(or $(WAYLAND_DISPLAY),-) x11=$(or $(DISPLAY),-)"
+	@echo "compose       $(COMPOSE_FILES)"
+
+#@ Work inside the container
+
+## Relaunch the Blender GUI (log: /tmp/blender-gui.log)
+blender:
+	$(require_running)
+	@if $(CONTAINER_ENGINE) exec $(CONTAINER) sh -c 'grep -qsx blender /proc/[0-9]*/comm'; then \
+		echo "Blender is already running."; \
+	else \
+		$(CONTAINER_ENGINE) exec -d -w /workspace $(CONTAINER) sh -c 'exec blender > /tmp/blender-gui.log 2>&1'; \
+	fi
+
+## Bash as your user in /workspace[/P]
 shell:
-	@echo "--> Entering interactive shell in $(PROJECT_NAME)..."
-	podman exec -it $(PROJECT_NAME) /bin/bash
+	$(call run_interactive,/bin/bash)
 
-#@ Maintenance & Cleanup
+## Root shell (changes are lost on 'down')
+rootshell:
+	$(require_running)
+	@$(CONTAINER_ENGINE) exec -it -u 0 -e TERM -w /workspace $(CONTAINER) /bin/bash
 
-## Deep purge dangling images, build cache, and stopped container states
-purge: down
-	@echo "--> Executing full system purge in Podman..."
-	podman system prune -a --volumes -f
-	podman builder prune --all -f
-	@echo "[OK] System storage purged successfully."
+## OpenCode in /workspace[/P]
+opencode:
+	$(call run_interactive,opencode)
 
-#@ Diagnostics & Help
+## Claude Code in /workspace[/P]
+claude:
+	$(call run_interactive,claude$(if $(strip $(P)), --mcp-config /workspace/.mcp.json))
 
-## Perform a quick containerized GPU hardware acceleration audit
+#@ Maintenance
+
+## GPU audit (vendor/renderer as seen by Blender)
 audit:
-	@echo "--> Auditing GPU acceleration inside the container..."
-	@podman exec -it $(PROJECT_NAME) blender --background --python-expr "\
-import gpu, bpy; \
-gpu.init(); \
-print('\n' + '='*50); \
-print(' [PODMAN GPU AUDIT]'); \
-print(' Blender Version :', bpy.app.version_string); \
-print(' GPU Vendor      :', gpu.platform.vendor_get()); \
-print(' GPU Renderer    :', gpu.platform.renderer_get()); \
-print('='*50 + '\n')"
+	@$(CONTAINER_ENGINE) exec $(CONTAINER) blender --background --python-expr \
+		"import gpu; gpu.init(); print('[GPU audit]', gpu.platform.vendor_get(), '|', gpu.platform.renderer_get())" \
+		| grep '^\[GPU audit\]'
 
-## Display this dynamic help menu by parsing Makefile comments
+## Delete this project's container, image and named volumes (asks first)
+purge:
+	@printf 'Delete container, image %s and the named volumes (isolated logins)? [y/N] ' "$(IMAGE)"; \
+		read ans; [ "$$ans" = y ] || [ "$$ans" = Y ] || { echo "Aborted."; exit 1; }
+	$(COMPOSE_CMD) down -v
+	-$(CONTAINER_ENGINE) rmi -f $(IMAGE)
+
+## Show this help
 help:
-	@echo "Usage: make [target] [VARIABLES...]"
-	@echo ""
-	@echo "Configurable Variables:"
-	@echo "  PROJECT_NAME     Compose project scope (Default: $(PROJECT_NAME))"
-	@echo "  DISPLAY_SERVER   Display protocol: wayland | x11 (Default: $(DISPLAY_SERVER))"
-	@echo "  BLENDER_VERSION  Target Blender binary version (Default: $(BLENDER_VERSION))"
-	@echo "  MCP_VERSION      Target Blender MCP add-on/bridge version (Default: $(MCP_VERSION))"
-	@echo ""
-	@awk '/^#@/ { print "\n\033[1;33m" substr($$0, 4) "\033[0m" } \
-		/^##/ { helpMsg = substr($$0, 4) } \
-		/^[a-zA-Z_-]+:/ { \
-			if (helpMsg) { \
-				printf "  \033[36m%-15s\033[0m %s\n", $$1, helpMsg; \
-				helpMsg = "" \
-			} \
-		}' $(MAKEFILE_LIST) | sed 's/://'
-	@echo ""
+	@echo "Usage: make <target> [VAR=value]   (settings: make config)"
+	@awk '/^#@/ { printf "\n\033[1;33m%s\033[0m\n", substr($$0, 4) } \
+		/^## / { msg = substr($$0, 4) } \
+		/^[a-z-]+:/ && msg { sub(":.*", "", $$1); printf "  \033[36m%-10s\033[0m %s\n", $$1, msg; msg = "" }' $(MAKEFILE_LIST)
