@@ -4,6 +4,10 @@
 
 ARG BLENDER_VERSION=5.2.2
 ARG MCP_VERSION=1.0.3
+# Bump together with the versions (Makefile). Blender: the official
+# blender-<version>.sha256 file; MCP: sha256sum of the release zip.
+ARG BLENDER_SHA256=84098912789dc450e95697c4184fb8a90acbe5111c2ba4aede3fecb57806a168
+ARG MCP_SHA256=a7a9da816192502e5a0a202a396444e266b47d8fc4f74ad4698048bd43040707
 
 # --- runtime: shared base (graphics libs, Python for the bridge venv) ---
 FROM ubuntu:24.04 AS runtime
@@ -48,12 +52,15 @@ ENV BLENDER_USER_RESOURCES=/opt/blender-user
 # --- blender: download and unpack (release folder is major.minor) ---
 FROM runtime AS blender
 ARG BLENDER_VERSION
+ARG BLENDER_SHA256
 RUN apt-get update && apt-get install -y --no-install-recommends xz-utils \
     && curl -fsSL -o /tmp/blender.tar.xz \
        "https://download.blender.org/release/Blender${BLENDER_VERSION%.*}/blender-${BLENDER_VERSION}-linux-x64.tar.xz" \
+    && printf '%s  /tmp/blender.tar.xz\n' "${BLENDER_SHA256}" > /tmp/blender.sha256 \
+    && sha256sum -c /tmp/blender.sha256 \
     && mkdir -p /opt/blender \
     && tar -xJf /tmp/blender.tar.xz -C /opt/blender --strip-components=1 \
-    && rm /tmp/blender.tar.xz
+    && rm /tmp/blender.tar.xz /tmp/blender.sha256
 
 # --- bridge: blender-mcp venv from the pinned tag ---
 FROM runtime AS bridge
@@ -68,15 +75,18 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # --- addon: install the MCP extension and bake prefs into /opt/blender-user ---
 FROM runtime AS addon
 ARG MCP_VERSION
+ARG MCP_SHA256
 COPY --from=blender /opt/blender /opt/blender
 COPY startup_init.py /opt/startup_init.py
-RUN curl -fsSL "https://projects.blender.org/lab/blender_mcp/releases/download/v${MCP_VERSION}/mcp-${MCP_VERSION}.zip?repository=https%3A%2F%2Flab.blender.org%2F&blender_version_min=5.1.0" \
-        -o /tmp/mcp.zip \
+RUN curl -fsSL -o /tmp/mcp.zip \
+        "https://projects.blender.org/lab/blender_mcp/releases/download/v${MCP_VERSION}/mcp-${MCP_VERSION}.zip" \
+    && printf '%s  /tmp/mcp.zip\n' "${MCP_SHA256}" > /tmp/mcp.sha256 \
+    && sha256sum -c /tmp/mcp.sha256 \
     && blender --command extension validate /tmp/mcp.zip \
     && blender --command extension install-file -r user_default -e /tmp/mcp.zip \
     && blender --command extension list \
     && blender --background --python /opt/startup_init.py \
-    && rm -f /tmp/mcp.zip
+    && rm -f /tmp/mcp.zip /tmp/mcp.sha256
 
 # --- final ---
 FROM runtime AS final
@@ -156,6 +166,6 @@ RUN if [ "${INSTALL_CLAUDE}" = "1" ]; then \
     fi
 
 # Last, so script edits don't invalidate the client layers
-COPY --chmod=0755 startup_init.py entrypoint.sh shell-banner.sh /opt/
+COPY --chmod=0755 startup_init.py entrypoint.sh shell-banner.sh merge_claude_login.py /opt/
 
 ENTRYPOINT ["/opt/entrypoint.sh"]

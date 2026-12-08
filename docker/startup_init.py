@@ -13,12 +13,8 @@ import bpy
 WORKSPACE_DIR = "/workspace"
 RENDER_OUTPUT_DIR = os.path.join(WORKSPACE_DIR, "renders")
 
-MCP_ADDON_MODULES = (
-    # Extension repository id (Blender 4.2+ extension system).
-    "bl_ext.user_default.mcp",
-    # Legacy module name, kept as a fallback.
-    "blender_mcp_addon",
-)
+# Extension "mcp" installed into the "user_default" repository at build.
+MCP_ADDON_MODULE = "bl_ext.user_default.mcp"
 MCP_HOST = "localhost"
 MCP_PORT = 10800
 
@@ -43,41 +39,30 @@ def _configure_online_access():
     _ok("online access enabled (bpy.app.online_access applies on next launch)")
 
 
-def _find_mcp_addon():
-    """Return the registered id of the MCP add-on, or None."""
-    addons = bpy.context.preferences.addons
-    for candidate in MCP_ADDON_MODULES:
-        if candidate in addons:
-            return candidate
-    return None
+def _mcp_addon_enabled():
+    return MCP_ADDON_MODULE in bpy.context.preferences.addons
 
 
 def _enable_mcp_addon():
-    found = _find_mcp_addon()
-    if found is not None:
-        _ok("MCP add-on already enabled as '%s'" % found)
-        return found
-    last_error = None
-    for candidate in MCP_ADDON_MODULES:
-        try:
-            bpy.ops.preferences.addon_enable(module=candidate)
-        except Exception as ex:  # noqa: BLE001 - try next candidate
-            last_error = ex
-            continue
-        found = _find_mcp_addon()
-        if found is not None:
-            _ok("MCP add-on enabled as '%s'" % found)
-            return found
-    _fail("could not enable MCP add-on (tried %s): %r" % (MCP_ADDON_MODULES, last_error))
-    return None
+    if _mcp_addon_enabled():
+        _ok("MCP add-on already enabled as '%s'" % MCP_ADDON_MODULE)
+        return
+    try:
+        bpy.ops.preferences.addon_enable(module=MCP_ADDON_MODULE)
+    except Exception as ex:  # noqa: BLE001 - report and fail loudly
+        _fail("enabling MCP add-on '%s' raised %r" % (MCP_ADDON_MODULE, ex))
+        return
+    if not _mcp_addon_enabled():
+        _fail("MCP add-on '%s' still not enabled" % MCP_ADDON_MODULE)
+        return
+    _ok("MCP add-on enabled as '%s'" % MCP_ADDON_MODULE)
 
 
 def _configure_mcp_prefs():
-    found = _find_mcp_addon()
-    if found is None:
+    if not _mcp_addon_enabled():
         _fail("cannot set MCP prefs, add-on not enabled")
         return
-    addon_prefs = bpy.context.preferences.addons[found].preferences
+    addon_prefs = bpy.context.preferences.addons[MCP_ADDON_MODULE].preferences
     try:
         addon_prefs.host = MCP_HOST
         addon_prefs.port = MCP_PORT
