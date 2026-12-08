@@ -1,4 +1,16 @@
-# blender-mcp-sandbox
+<div align="center">
+
+# Blender MCP Sandbox
+
+[![Blender 5.2.2](https://img.shields.io/badge/Blender-5.2.2-F5792A?logo=blender&logoColor=white)](https://www.blender.org/)
+[![Blender MCP 1.0.3](https://img.shields.io/badge/Blender_MCP-1.0.3-2B2B2B)](https://projects.blender.org/lab/blender_mcp)
+[![OpenCode](https://img.shields.io/badge/OpenCode-included-1F2937)](https://opencode.ai/)
+[![Claude Code](https://img.shields.io/badge/Claude_Code-included-D97757?logo=claude&logoColor=white)](https://www.anthropic.com/claude-code)
+[![Podman](https://img.shields.io/badge/Podman-rootless-892CA0?logo=podman&logoColor=white)](https://podman.io/)
+[![NVIDIA](https://img.shields.io/badge/GPU-NVIDIA_CDI-76B900?logo=nvidia&logoColor=white)](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue)](LICENSE)
+
+</div>
 
 GPU-accelerated, rootless container sandbox for **Blender 5.2.2** with the
 **Blender MCP add-on 1.0.3**, plus **OpenCode** and **Claude Code** inside
@@ -68,18 +80,30 @@ make help              # all targets
 
 ## Architecture
 
-```text
-Host (NVIDIA GPU, Podman, Wayland and/or X11)
- |-- Wayland socket only ($XDG_RUNTIME_DIR/$WAYLAND_DISPLAY) ─┐  if WAYLAND_DISPLAY set
- |-- /tmp/.X11-unix (ro) ──────────────────────────────────────┤  if DISPLAY set
- |-- ./workspace -> /workspace (rw) ───────────────────────────┤
- |-- AI configs: host dirs (default) or named volumes ─────────┤
- v                                                             v
-Container (your UID, no sudo, no published ports)
- - PID 1: init; Blender GUI runs as a relaunchable child
- - Blender MCP add-on on localhost:10800 (container-internal)
- - blender-mcp bridge (/usr/local/bin/blender-mcp)
- - OpenCode, Claude Code, git (each optional at build time)
+```mermaid
+flowchart LR
+    subgraph host["Host: NVIDIA GPU, Podman, Wayland / X11"]
+        gpu["GPU (CDI)"]
+        display["Wayland socket<br/>/tmp/.X11-unix (ro)"]
+        ws["./workspace"]
+        cfg["AI config<br/>host dirs or volumes"]
+
+        subgraph box["Container: your UID, no sudo, no published ports"]
+            init["init (PID 1)"]
+            blender["Blender GUI<br/>MCP add-on :10800"]
+            bridge["blender-mcp bridge"]
+            clients["OpenCode / Claude Code"]
+            init --> blender
+            clients -- stdio --> bridge
+            bridge -- "localhost:10800" --> blender
+        end
+    end
+
+    gpu --> blender
+    display --> blender
+    ws <-->|/workspace| blender
+    ws <-->|/workspace| clients
+    cfg <--> clients
 ```
 
 The AI client starts the `blender-mcp` bridge, which talks to the add-on
