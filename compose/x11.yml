@@ -1,0 +1,7 @@
+# X11 / XWayland. `make up` runs xhost for your user only.
+services:
+  blender-mcp:
+    environment:
+      - DISPLAY=${DISPLAY}
+    volumes:
+      - /tmp/.X11-unix:/tmp/.X11-unix:ro

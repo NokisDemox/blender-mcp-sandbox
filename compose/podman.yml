@@ -1,0 +1,4 @@
+# Podman: map the host UID 1:1.
+services:
+  blender-mcp:
+    userns_mode: keep-id

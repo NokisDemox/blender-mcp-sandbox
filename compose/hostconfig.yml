@@ -1,0 +1,10 @@
+# AI_CONFIG=host: config volumes (filled by make sync) + git identity
+services:
+  blender-mcp:
+    volumes:
+      - ${HOST_HOME}/.gitconfig:${HOST_HOME}/.gitconfig:ro
+
+volumes:
+  host-claude-config:
+  host-opencode-config:
+  host-opencode-data:
