@@ -1,0 +1,5 @@
+# AI_CONFIG=host with a host Claude login: share it (tokens only)
+services:
+  blender-mcp:
+    volumes:
+      - ${HOST_HOME}/.claude/.credentials.json:${HOST_HOME}/.claude/.credentials.json
