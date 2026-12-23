@@ -27,11 +27,14 @@ services:
     init: true
     labels:
       - sandbox.ai-config=${AI_CONFIG:-isolated}
+      - sandbox.gpu=${SANDBOX_GPU:-nvidia}
+      - sandbox.headless=${SANDBOX_HEADLESS:-0}
     environment:
       - SANDBOX_AI_CONFIG=${AI_CONFIG:-isolated}
+      - SANDBOX_GPU=${SANDBOX_GPU:-nvidia}
+      - SANDBOX_HEADLESS=${SANDBOX_HEADLESS:-0}
       - QT_QPA_PLATFORM=wayland;xcb
       - GDK_BACKEND=wayland,x11
-      - __GLX_VENDOR_LIBRARY_NAME=nvidia
       - COLORTERM=truecolor
       - BLENDER_MCP_HOST=localhost
       - BLENDER_MCP_PORT=10800  # not published: the add-on runs any Python
@@ -46,8 +49,6 @@ services:
       - ${OPENCODE_DATA_SRC:-opencode-data}:${HOST_HOME:-/home/blender}/.local/share/opencode
       - opencode-state:${HOST_HOME:-/home/blender}/.local/state/opencode
       - ai-cache:${HOST_HOME:-/home/blender}/.cache
-    devices:
-      - nvidia.com/gpu=all
     working_dir: /workspace
 
 volumes:

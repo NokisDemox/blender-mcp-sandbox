@@ -1,0 +1,20 @@
+#!/bin/bash
+# Fake compose: 'up' creates the container with the labels make passed.
+files=""
+while [ "${1:-}" = -f ]; do
+    files="$files ${2##*/}"
+    shift 2
+done
+echo "compose $* gpu=${SANDBOX_GPU:-} headless=${SANDBOX_HEADLESS:-} files:$files" >>"$CALLS"
+s=$FAKE_STATE
+
+case "$1" in
+up)
+    touch "$s/exists" "$s/running"
+    echo "${SANDBOX_GPU:-}" >"$s/gpu"
+    echo "${SANDBOX_HEADLESS:-}" >"$s/headless"
+    echo "$AI_CONFIG" >"$s/ai"
+    echo "${FAKE_CURRENT_IMAGE:-img1}" >"$s/image"
+    ;;
+down) rm -f "$s"/* ;;
+esac

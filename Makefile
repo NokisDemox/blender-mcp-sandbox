@@ -8,6 +8,12 @@ MCP_VERSION      ?= 1.0.3
 BLENDER_SHA256   ?= 84098912789dc450e95697c4184fb8a90acbe5111c2ba4aede3fecb57806a168
 MCP_SHA256       ?= a7a9da816192502e5a0a202a396444e266b47d8fc4f74ad4698048bd43040707
 AI_CONFIG        ?= host
+# GPU: auto, nvidia or none. HEADLESS: auto, 1 (no window) or 0 (window).
+# 'auto' keeps an existing container's mode, else looks at this host.
+GPU              ?= auto
+HEADLESS         ?= auto
+# Seconds that 'up' and 'start' wait for the MCP server without a window
+MCP_TIMEOUT      ?= 120
 
 INSTALL_GIT      ?= 1
 INSTALL_OPENCODE ?= 1
@@ -35,6 +41,13 @@ XHOST_USER       := SI:localuser:$(shell id -un)
 ifeq ($(filter $(AI_CONFIG),host isolated),)
 $(error AI_CONFIG must be 'host' or 'isolated' (got '$(AI_CONFIG)'))
 endif
+# One word, and one of those listed
+ifneq ($(words $(GPU))$(filter-out auto nvidia none,$(GPU)),1)
+$(error GPU must be 'auto', 'nvidia' or 'none' (got '$(GPU)'))
+endif
+ifneq ($(words $(HEADLESS))$(filter-out auto 1 0,$(HEADLESS)),1)
+$(error HEADLESS must be 'auto', '1' or '0' (got '$(HEADLESS)'))
+endif
 
 export PROJECT_NAME BLENDER_VERSION MCP_VERSION BLENDER_SHA256 MCP_SHA256 AI_CONFIG
 export INSTALL_GIT INSTALL_OPENCODE INSTALL_CLAUDE OPENCODE_VERSION CLAUDE_VERSION
@@ -43,19 +56,44 @@ export HOST_UID  := $(shell id -u)
 export HOST_GID  := $(shell id -g)
 export HOST_HOME := $(HOME)
 
-# base + engine + display + mode
+# Modes. The resolved values have their own names and are not exported, so a
+# sub-make resolves them again instead of taking them as explicit.
+# These are evaluated on first use only, so 'help' never asks the engine.
+CONTAINER_INFO = $(eval CONTAINER_INFO := $$(shell $$(CONTAINER_ENGINE) container inspect -f \
+	'found gpu={{ index .Config.Labels "sandbox.gpu" }} headless={{ index .Config.Labels "sandbox.headless" }}' \
+	$$(CONTAINER) 2>/dev/null))$(CONTAINER_INFO)
+container_label    = $(patsubst $1=%,%,$(filter $1=%,$(CONTAINER_INFO)))
+CONTAINER_EXISTS   = $(filter found,$(CONTAINER_INFO))
+# A container without labels predates them: NVIDIA with a window
+CONTAINER_GPU      = $(if $(CONTAINER_EXISTS),$(or $(call container_label,gpu),nvidia))
+CONTAINER_HEADLESS = $(if $(CONTAINER_EXISTS),$(or $(call container_label,headless),0))
+
+HOST_GPU      = $(eval HOST_GPU := $$(if $$(shell nvidia-smi -L >/dev/null 2>&1 && echo ok),nvidia,none))$(HOST_GPU)
+HOST_HEADLESS = $(if $(SSH_CONNECTION),1,$(if $(strip $(WAYLAND_DISPLAY)$(DISPLAY)),0,1))
+
+# Explicit value, then the existing container, then the host
+GPU_EXPLICIT      := $(filter-out auto,$(strip $(GPU)))
+HEADLESS_EXPLICIT := $(filter-out auto,$(strip $(HEADLESS)))
+GPU_MODE      = $(or $(GPU_EXPLICIT),$(CONTAINER_GPU),$(HOST_GPU))
+HEADLESS_MODE = $(or $(HEADLESS_EXPLICIT),$(CONTAINER_HEADLESS),$(HOST_HEADLESS))
+
+# A forwarded X display (e.g. localhost:10.0) cannot serve the container
+USABLE_DISPLAY := $(strip $(WAYLAND_DISPLAY)$(filter :%,$(DISPLAY)))
+
+# base + engine + GPU + display + mode
 # Absolute paths: podman-compose 1.3.0 changes directory before opening the files.
 # Quoted, as the checkout path may have spaces. Assumes make runs from the repo root.
 COMPOSE_DIR   := $(CURDIR)/compose
-COMPOSE_FILES := -f "$(COMPOSE_DIR)/base.yml"
+COMPOSE_FILES = -f "$(COMPOSE_DIR)/base.yml"
 ifeq ($(ENGINE_NAME),podman)
 COMPOSE_FILES += -f "$(COMPOSE_DIR)/podman.yml"
 endif
+COMPOSE_FILES += $(if $(filter nvidia,$(GPU_MODE)),-f "$(COMPOSE_DIR)/nvidia.yml")
 ifneq ($(WAYLAND_DISPLAY),)
-COMPOSE_FILES += -f "$(COMPOSE_DIR)/wayland.yml"
+COMPOSE_FILES += $(if $(filter 0,$(HEADLESS_MODE)),-f "$(COMPOSE_DIR)/wayland.yml")
 endif
 ifneq ($(DISPLAY),)
-COMPOSE_FILES += -f "$(COMPOSE_DIR)/x11.yml"
+COMPOSE_FILES += $(if $(filter 0,$(HEADLESS_MODE)),-f "$(COMPOSE_DIR)/x11.yml")
 endif
 ifeq ($(AI_CONFIG),host)
 COMPOSE_FILES += -f "$(COMPOSE_DIR)/hostconfig.yml"
@@ -74,11 +112,14 @@ CLAUDE_SYNC_EXCLUDES   := .credentials.json .claude.json projects sessions histo
 	backups cache downloads state statsig todos shell-snapshots debug file-history session-env ide telemetry
 OPENCODE_SYNC_EXCLUDES := node_modules service.json
 
-COMPOSE_CMD := COMPOSE_PROJECT_NAME=$(PROJECT_NAME) $(COMPOSE_ENGINE) $(COMPOSE_FILES)
+COMPOSE_CMD = COMPOSE_PROJECT_NAME=$(PROJECT_NAME) SANDBOX_GPU=$(GPU_MODE) SANDBOX_HEADLESS=$(HEADLESS_MODE) \
+	$(COMPOSE_ENGINE) $(COMPOSE_FILES)
+
+# Shell command: succeeds if the container is running
+running = $(CONTAINER_ENGINE) container inspect -f '{{.State.Running}}' $(CONTAINER) 2>/dev/null | grep -q true
 
 define require_running
-	@$(CONTAINER_ENGINE) container inspect -f '{{.State.Running}}' $(CONTAINER) 2>/dev/null | grep -q true \
-		|| { echo "$(CONTAINER) is not running: run 'make up' or 'make start'."; exit 1; }
+	@$(running) || { echo "$(CONTAINER) is not running: run 'make up' or 'make start'."; exit 1; }
 endef
 
 define run_interactive
@@ -86,10 +127,97 @@ define run_interactive
 	@$(CONTAINER_ENGINE) exec -it -e TERM -w $(WORKDIR) $(CONTAINER) $1
 endef
 
-# $1: + or -
-define xhost_user
-	@if [ -n "$$DISPLAY" ] && command -v xhost >/dev/null; then xhost $1$(XHOST_USER) >/dev/null; fi
+# X access for the container's user, for containers with a window.
+# A failed grant is only fatal if the container still has to be started.
+xhost_grant = @if [ -n "$$DISPLAY" ] && command -v xhost >/dev/null; then \
+	xhost +$(XHOST_USER) >/dev/null || $(running); fi
+xhost_revoke = @if [ -n "$$DISPLAY" ] && command -v xhost >/dev/null; then \
+	xhost -$(XHOST_USER) >/dev/null || echo "Note: could not revoke the X access; ignored."; fi
+
+# An explicit mode ($2) cannot change the existing container's ($3); $1: name
+refuse_change = @[ -z "$2" ] || [ "$2" = "$3" ] \
+	|| { echo "$(CONTAINER) was created with $1=$3: run 'make down' first."; exit 1; }
+
+# Before 'up' or 'start' on an existing container
+define check_existing
+	$(call refuse_change,GPU,$(GPU_EXPLICIT),$(CONTAINER_GPU))
+	$(call refuse_change,HEADLESS,$(HEADLESS_EXPLICIT),$(CONTAINER_HEADLESS))
+	@[ "$(CONTAINER_HEADLESS)" != 0 ] || [ -n "$(USABLE_DISPLAY)" ] || $(running) || { \
+		echo "$(CONTAINER) was created with a window, and there is no usable display here."; \
+		echo "Run 'make $@' from the desktop, or 'make down && make up' to recreate it without a window."; \
+		exit 1; }
 endef
+
+require_window_display = @[ "$(HEADLESS_EXPLICIT)" != 0 ] || [ -n "$(USABLE_DISPLAY)" ] || { \
+	echo "HEADLESS=0 needs a local display (WAYLAND_DISPLAY, or DISPLAY starting with ':')."; \
+	echo "Run from the desktop, or leave HEADLESS unset."; exit 1; }
+
+# 'up' starts an existing container as it is: compose could recreate it
+image_notice = @used=$$($(CONTAINER_ENGINE) container inspect -f '{{.Image}}' $(CONTAINER)); \
+	new=$$($(CONTAINER_ENGINE) image inspect -f '{{.Id}}' $(IMAGE) 2>/dev/null); \
+	[ -z "$$new" ] || [ "$$used" = "$$new" ] \
+	|| echo "Note: $(CONTAINER) still uses an older image: run 'make down && make up' to use the new one."
+
+define up_existing
+	$(check_existing)
+	$(if $(filter 0,$(CONTAINER_HEADLESS)),$(xhost_grant))
+	$(image_notice)
+	$(CONTAINER_ENGINE) start $(CONTAINER)
+endef
+
+define up_new
+	$(require_window_display)
+	$(if $(filter 0,$(HEADLESS_MODE)),$(xhost_grant))
+	$(COMPOSE_CMD) up -d
+endef
+
+# Shell command: succeeds if the MCP port answers inside the container
+mcp_answers = $(CONTAINER_ENGINE) exec $(CONTAINER) timeout 2 bash -c \
+	'exec 3<>"/dev/tcp/localhost/$${BLENDER_MCP_PORT:-10800}"' 2>/dev/null
+
+wait_for_mcp = @echo "--> Waiting for the Blender MCP server (up to $(MCP_TIMEOUT) s)..."; \
+	end=$$(($$(date +%s) + $(MCP_TIMEOUT))); \
+	until $(mcp_answers); do \
+		[ "$$(date +%s)" -lt "$$end" ] || { \
+			echo "The MCP server did not answer: see 'make logs', or try 'make blender'. The container is left running."; \
+			exit 1; }; \
+		sleep 1; \
+	done
+
+# Zombies do not count: a closed window stays as one under PID 1's sleep
+relaunch_gui = @if $(CONTAINER_ENGINE) exec $(CONTAINER) sh -c 'grep -qs "^[0-9]* (blender) [^ZX]" /proc/[0-9]*/stat'; then \
+		echo "Blender is already running."; \
+	else \
+		$(CONTAINER_ENGINE) exec -d -w /workspace $(CONTAINER) sh -c 'exec blender > /tmp/blender-gui.log 2>&1'; \
+	fi
+
+# Never a second server: not while the entrypoint is about to launch one, nor
+# with one already there (a zombie has an empty command line)
+relaunch_server = @if $(CONTAINER_ENGINE) exec $(CONTAINER) sh -c 'grep -qsx entrypoint.sh /proc/[0-9]*/comm'; then \
+		echo "The container is still starting and launches the MCP server itself."; \
+	elif $(CONTAINER_ENGINE) exec $(CONTAINER) sh -c 'grep -qszx "blender_mc[p]" /proc/[0-9]*/cmdline' \
+		|| $(mcp_answers); then \
+		echo "The Blender MCP server is already running."; \
+	else \
+		$(CONTAINER_ENGINE) exec -d -w /workspace $(CONTAINER) sh -c \
+			'exec blender --online-mode --command blender_mcp --host localhost --port "$${BLENDER_MCP_PORT:-10800}" > /tmp/blender-mcp.log 2>&1'; \
+	fi
+
+audit_skipped = @echo "GPU audit skipped: $(CONTAINER) was created with GPU=none."
+
+# Without a window there may be no NVIDIA renderer: ask Cycles
+audit_cycles = @out=$$($(CONTAINER_ENGINE) exec $(CONTAINER) blender --background --python-exit-code 1 \
+		--python /opt/cycles_gpu_check.py 2>&1); status=$$?; \
+	line=$$(printf '%s\n' "$$out" | grep '^\[GPU Audit\]'); \
+	echo "$${line:-[GPU Audit] no output from Blender}"; \
+	[ "$$status" -eq 0 ] && [ -n "$$line" ] \
+	|| { echo "GPU audit FAILED: no usable Cycles GPU device. Check CDI and 'make config'."; exit 1; }
+
+audit_renderer = @out=$$($(CONTAINER_ENGINE) exec $(CONTAINER) blender --background --python-expr \
+		"import gpu; gpu.init(); print('[GPU audit]', gpu.platform.vendor_get(), '|', gpu.platform.renderer_get())" \
+		2>&1 | grep '^\[GPU audit\]'); \
+	echo "$${out:-[GPU audit] no output from Blender}"; \
+	case "$$out" in *NVIDIA*) ;; *) echo "GPU audit FAILED: not NVIDIA. Check CDI and 'make config'."; exit 1 ;; esac
 
 # Host dir $1 -> container dir $2, excluding $3 (one-way)
 copy_into_container = { [ ! -d "$1" ] || tar -C "$1" -h --anchored $(addprefix --exclude=./,$3) -cf - . \
@@ -111,7 +239,7 @@ copy_logins_into_container = { \
 build:
 	$(COMPOSE_CMD) build
 
-## Create and start the container, then audit the GPU
+## Create or start the container, then audit the GPU
 up:
 ifeq ($(AI_CONFIG),host)
 	@touch $(HOME)/.gitconfig
@@ -120,16 +248,19 @@ endif
 	if [ -n "$$current" ] && [ "$$current" != "$(AI_CONFIG)" ]; then \
 		echo "$(CONTAINER) was created with AI_CONFIG=$$current: run 'make down' first."; exit 1; \
 	fi
-	$(call xhost_user,+)
-	$(COMPOSE_CMD) up -d
+	$(if $(CONTAINER_EXISTS),$(up_existing),$(up_new))
 	@$(MAKE) --no-print-directory sync
+	$(if $(filter 1,$(HEADLESS_MODE)),$(wait_for_mcp))
 	@$(MAKE) --no-print-directory audit
 
 ## Start the existing container
 start:
-	$(call xhost_user,+)
+	@[ -n "$(CONTAINER_EXISTS)" ] || { echo "$(CONTAINER) does not exist: run 'make up'."; exit 1; }
+	$(check_existing)
+	$(if $(filter 0,$(CONTAINER_HEADLESS)),$(xhost_grant))
 	$(CONTAINER_ENGINE) start $(CONTAINER)
 	@$(MAKE) --no-print-directory sync
+	$(if $(filter 1,$(CONTAINER_HEADLESS)),$(wait_for_mcp))
 
 ## Copy host AI config into the container again (host mode, one-way)
 sync:
@@ -146,15 +277,17 @@ sync:
 ## Stop the container (kept)
 stop:
 	$(CONTAINER_ENGINE) stop $(CONTAINER)
-	$(call xhost_user,-)
+	$(if $(filter 0,$(CONTAINER_HEADLESS)),$(xhost_revoke))
 
 ## Remove the container (volumes with logins and sessions are kept)
 down:
 	$(COMPOSE_CMD) down
-	$(call xhost_user,-)
+	$(if $(filter 0,$(CONTAINER_HEADLESS)),$(xhost_revoke))
 
 ## Rebuild the image without cache and recreate the container
-rebuild: down
+rebuild:
+	$(require_window_display)
+	@$(MAKE) --no-print-directory down
 	$(COMPOSE_CMD) build --no-cache
 	@$(MAKE) --no-print-directory up
 
@@ -172,6 +305,8 @@ config:
 	@echo "container     $(CONTAINER) (image $(IMAGE))"
 	@echo "user          $(HOST_USER) $(HOST_UID):$(HOST_GID) $(HOST_HOME)"
 	@echo "AI_CONFIG     $(AI_CONFIG)"
+	@echo "GPU           $(GPU_MODE)"
+	@echo "HEADLESS      $(HEADLESS_MODE)"
 	@echo "blender       $(BLENDER_VERSION), MCP $(MCP_VERSION)"
 	@echo "install       git=$(INSTALL_GIT) opencode=$(INSTALL_OPENCODE)$(if $(OPENCODE_VERSION),@$(OPENCODE_VERSION)) claude=$(INSTALL_CLAUDE)$(if $(CLAUDE_VERSION),@$(CLAUDE_VERSION))"
 	@echo "display       wayland=$(or $(WAYLAND_DISPLAY),-) x11=$(or $(DISPLAY),-)"
@@ -179,14 +314,10 @@ config:
 
 #@ Work inside the container
 
-## Relaunch the Blender GUI (log: /tmp/blender-gui.log)
+## Relaunch Blender: the window, or the MCP server without one
 blender:
 	$(require_running)
-	@if $(CONTAINER_ENGINE) exec $(CONTAINER) sh -c 'grep -qsx blender /proc/[0-9]*/comm'; then \
-		echo "Blender is already running."; \
-	else \
-		$(CONTAINER_ENGINE) exec -d -w /workspace $(CONTAINER) sh -c 'exec blender > /tmp/blender-gui.log 2>&1'; \
-	fi
+	$(if $(filter 1,$(CONTAINER_HEADLESS)),$(relaunch_server),$(relaunch_gui))
 
 ## Bash as your user in /workspace[/P]
 shell:
@@ -207,14 +338,10 @@ claude:
 
 #@ Maintenance
 
-## GPU audit: fails unless Blender renders on NVIDIA (llvmpipe = failure)
+## GPU audit of the container's mode (skipped with GPU=none)
 audit:
 	$(require_running)
-	@out=$$($(CONTAINER_ENGINE) exec $(CONTAINER) blender --background --python-expr \
-		"import gpu; gpu.init(); print('[GPU audit]', gpu.platform.vendor_get(), '|', gpu.platform.renderer_get())" \
-		2>&1 | grep '^\[GPU audit\]'); \
-	echo "$${out:-[GPU audit] no output from Blender}"; \
-	case "$$out" in *NVIDIA*) ;; *) echo "GPU audit FAILED: not NVIDIA. Check CDI and 'make config'."; exit 1 ;; esac
+	$(if $(filter none,$(CONTAINER_GPU)),$(audit_skipped),$(if $(filter 1,$(CONTAINER_HEADLESS)),$(audit_cycles),$(audit_renderer)))
 
 ## Delete this project's container, image and named volumes (asks first)
 purge:

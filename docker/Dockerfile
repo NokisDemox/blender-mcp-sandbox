@@ -166,6 +166,6 @@ RUN if [ "${INSTALL_CLAUDE}" = "1" ]; then \
     fi
 
 # Last, so script edits don't invalidate the client layers
-COPY --chmod=0755 startup_init.py entrypoint.sh shell-banner.sh merge_claude_login.py /opt/
+COPY --chmod=0755 startup_init.py cycles_gpu_check.py entrypoint.sh shell-banner.sh merge_claude_login.py /opt/
 
 ENTRYPOINT ["/opt/entrypoint.sh"]

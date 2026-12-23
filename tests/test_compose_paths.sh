@@ -5,11 +5,11 @@ set -eu
 
 cd "$(dirname "$0")/.."
 
-# Own HOME and settings, so a direct run never touches the caller's files.
-tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
-export HOME="$tmp"
-unset SSH_CONNECTION DISPLAY WAYLAND_DISPLAY GPU HEADLESS AI_CONFIG PROJECT_NAME MAKEFLAGS MFLAGS MAKELEVEL
+# Own HOME, settings and fake host tools, so a direct run never touches the
+# caller's files or containers.
+# shellcheck source=tests/fakes/env.sh
+. tests/fakes/env.sh
+container
 
 # Stands in for the compose engine; make runs it from the checkout root.
 cat >"$HOME/fake-compose" <<'EOF'
@@ -39,10 +39,10 @@ check() {
     [ "$got" = "$want " ] || { echo "make build $* in $repo: opened '$got', want '$want '"; exit 1; }
 }
 
-all="base.yml podman.yml wayland.yml x11.yml hostconfig.yml hostlogin.yml"
-full=(CONTAINER_ENGINE=podman AI_CONFIG=host DISPLAY=:0 WAYLAND_DISPLAY=wayland-0)
+all="base.yml podman.yml nvidia.yml wayland.yml x11.yml hostconfig.yml hostlogin.yml"
+full=(CONTAINER_ENGINE=podman AI_CONFIG=host GPU=nvidia HEADLESS=0 DISPLAY=:0 WAYLAND_DISPLAY=wayland-0)
 check . "$all" "${full[@]}"
-check . "base.yml" CONTAINER_ENGINE=docker AI_CONFIG=isolated
+check . "base.yml" CONTAINER_ENGINE=docker AI_CONFIG=isolated GPU=none HEADLESS=1
 
 spaced="$tmp/check out"
 mkdir "$spaced"

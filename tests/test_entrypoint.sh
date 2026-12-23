@@ -17,7 +17,10 @@ cat >"$tmp/bin/blender" <<'EOF'
 #!/bin/bash
 args="$*"
 echo "CALL blender${args:+ ${args%%$'\n'*}}"
-if [ "${2:-}" = --python-exit-code ]; then PYTHONPATH="$HOME" python3 -B -c "${@: -1}"; fi
+if [ "${2:-}" = --python-exit-code ]; then
+    script=${@: -1} # the image's /opt holds docker/
+    PYTHONPATH="$HOME" python3 -B "docker/${script#/opt/}"
+fi
 EOF
 # Ends the script instead of idling.
 cat >"$tmp/bin/sleep" <<'EOF'
@@ -27,20 +30,21 @@ EOF
 chmod +x "$tmp/bin/blender" "$tmp/bin/sleep"
 
 # Like Cycles: saved entries stay in `devices` after the hardware has gone, and
-# get_devices_for_type returns only what is there now.
+# get_devices_for_type returns only what is there now, the CPU included.
 cat >"$tmp/bpy.py" <<'EOF'
 import os
 from types import SimpleNamespace as NS
 
 use = os.environ.get("FAKE_USE", "1") == "1"
 saved = NS(type="CUDA", use=use, name="fake-gpu")
-seen = [saved] if os.environ.get("FAKE_SEEN") == "1" else []
+cpu = NS(type="CPU", use=True, name="fake-cpu")
+seen = [saved, cpu] if os.environ.get("FAKE_SEEN") == "1" else [cpu]
 
 
 def get_devices_for_type(device_type):
     if os.environ.get("FAKE_CRASH") == "1":
         raise RuntimeError("fake crash")
-    return [d for d in seen if d.type == device_type]
+    return [d for d in seen if d.type in (device_type, "CPU")]
 
 
 prefs = NS(devices=[saved], refresh_devices=lambda: None,
@@ -69,11 +73,13 @@ lacks() { ! grep -qF -- "$1" <<<"$out" || fail "unexpected: $1"; }
 window="--> [entrypoint] Launching Blender (relaunch: make blender)..."
 server="CALL blender --online-mode --command blender_mcp --host localhost --port"
 renderer="CALL blender --background --python-expr import gpu; gpu.init(); print('[GPU Audit] Vendor:', gpu.platform.vendor_get(), '| Renderer:', gpu.platform.renderer_get())"
-cycles="CALL blender --background --python-exit-code 1 --python-expr "
+cycles="CALL blender --background --python-exit-code 1 --python /opt/cycles_gpu_check.py"
 failed="[GPU Audit] FAILED: no usable Cycles GPU device, or the check itself failed (see above)."
+prefs="CALL blender --background --python /opt/startup_init.py"
 
-# Neither variable set: renderer audit, then the window.
+# Neither variable set: preferences, renderer audit, then the window.
 run
+has "$prefs"
 has "$renderer"
 has "$window"
 has "CALL blender"
@@ -84,6 +90,7 @@ lacks "python-exit-code"
     fail "audit does not come before the window"
 
 run SANDBOX_GPU=none SANDBOX_HEADLESS=1
+has "$prefs"
 lacks "GPU Audit"
 lacks "python-exit-code"
 lacks "$window"
@@ -115,3 +122,12 @@ for setting in FAKE_SEEN=0 FAKE_USE=0 FAKE_CRASH=1; do
     has "$server 10800"
     has "CALL sleep infinity"
 done
+
+# A command replaces Blender: preferences and audit only, no server.
+label="headless with a command"
+out=$(env SANDBOX_GPU=none SANDBOX_HEADLESS=1 PATH="$tmp/bin:$PATH" \
+    timeout 20 bash docker/entrypoint.sh echo CMD-RAN 2>&1) || fail "entrypoint exited with $?"
+has "$prefs"
+has "CMD-RAN"
+lacks "blender_mcp"
+lacks "CALL sleep"

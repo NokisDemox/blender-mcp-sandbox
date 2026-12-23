@@ -17,17 +17,10 @@ if [ "$gpu" = none ]; then
   :
 elif [ "$headless" = 1 ]; then
   # Without a display there may be no NVIDIA renderer: ask Cycles instead.
-  # Saved preferences keep devices that have since gone, so count only those
-  # get_devices_for_type returns: the ones Cycles can see now.
   # A failure is only reported, so the container stays up for diagnosis.
   echo "--> [entrypoint] GPU audit..."
-  blender --background --python-exit-code 1 --python-expr "
-import bpy
-prefs = bpy.context.preferences.addons['cycles'].preferences
-names = [d.name for d in prefs.get_devices_for_type('CUDA') if d.type == 'CUDA' and d.use]
-print('[GPU Audit] Cycles GPU devices:', ', '.join(names) or 'none')
-raise SystemExit(0 if names else 1)
-" || echo "[GPU Audit] FAILED: no usable Cycles GPU device, or the check itself failed (see above)."
+  blender --background --python-exit-code 1 --python /opt/cycles_gpu_check.py ||
+    echo "[GPU Audit] FAILED: no usable Cycles GPU device, or the check itself failed (see above)."
 else
   echo "--> [entrypoint] GPU audit..."
   blender --background --python-expr "import gpu; gpu.init(); print('[GPU Audit] Vendor:', gpu.platform.vendor_get(), '| Renderer:', gpu.platform.renderer_get())"

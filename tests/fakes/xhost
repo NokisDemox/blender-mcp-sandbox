@@ -1,0 +1,4 @@
+#!/bin/bash
+# FAKE_XHOST=fail: the X server cannot be reached.
+echo "xhost $*" >>"$CALLS"
+[ "${FAKE_XHOST:-}" != fail ]
