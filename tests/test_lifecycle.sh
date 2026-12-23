@@ -32,6 +32,18 @@ says "Waiting for the Blender MCP server"
 says "GPU audit skipped"
 uncalled xhost
 
+# A container without a window gets no X access, whatever DISPLAY says
+container
+DISPLAY=:0 run up HEADLESS=1
+ok
+called "compose up -d gpu=none headless=1"
+uncalled xhost
+container
+remote up
+ok
+called "compose up -d gpu=none headless=1"
+uncalled xhost
+
 # A window needs a local display when asked for by name
 container
 for display in "" localhost:10.0; do
@@ -212,6 +224,12 @@ DISPLAY=:0 run down
 ok
 called "compose down"
 uncalled xhost
+
+# With no container to read, 'down' takes back a grant a failed 'up' may have left
+container
+DISPLAY=:0 run down
+ok
+called "$revoke"
 
 # 'start' with nothing to start
 container

@@ -48,6 +48,12 @@ endif
 ifneq ($(words $(HEADLESS))$(filter-out auto 1 0,$(HEADLESS)),1)
 $(error HEADLESS must be 'auto', '1' or '0' (got '$(HEADLESS)'))
 endif
+# One word of digits: strip them all and nothing may be left
+timeout_rest := $(MCP_TIMEOUT)
+$(foreach d,0 1 2 3 4 5 6 7 8 9,$(eval timeout_rest := $$(subst $d,,$$(timeout_rest))))
+ifneq ($(words $(MCP_TIMEOUT))$(strip $(timeout_rest)),1)
+$(error MCP_TIMEOUT must be a whole number of seconds (got '$(MCP_TIMEOUT)'))
+endif
 
 export PROJECT_NAME BLENDER_VERSION MCP_VERSION BLENDER_SHA256 MCP_SHA256 AI_CONFIG
 export INSTALL_GIT INSTALL_OPENCODE INSTALL_CLAUDE OPENCODE_VERSION CLAUDE_VERSION
@@ -176,10 +182,13 @@ mcp_answers = $(CONTAINER_ENGINE) exec $(CONTAINER) timeout 2 bash -c \
 	'exec 3<>"/dev/tcp/localhost/$${BLENDER_MCP_PORT:-10800}"' 2>/dev/null
 
 wait_for_mcp = @echo "--> Waiting for the Blender MCP server (up to $(MCP_TIMEOUT) s)..."; \
-	end=$$(($$(date +%s) + $(MCP_TIMEOUT))); \
+	end=$$(expr $$(date +%s) + $(MCP_TIMEOUT)); \
 	until $(mcp_answers); do \
+		$(running) || { \
+			echo "The MCP server did not answer: see 'make logs'. The container is no longer running."; \
+			exit 1; }; \
 		[ "$$(date +%s)" -lt "$$end" ] || { \
-			echo "The MCP server did not answer: see 'make logs', or try 'make blender'. The container is left running."; \
+			echo "The MCP server did not answer: see 'make logs', or try 'make blender'. The container is still running."; \
 			exit 1; }; \
 		sleep 1; \
 	done
@@ -280,9 +289,10 @@ stop:
 	$(if $(filter 0,$(CONTAINER_HEADLESS)),$(xhost_revoke))
 
 ## Remove the container (volumes with logins and sessions are kept)
+# Revoke unless it is known to have no window: a failed 'up' may leave a grant
 down:
 	$(COMPOSE_CMD) down
-	$(if $(filter 0,$(CONTAINER_HEADLESS)),$(xhost_revoke))
+	$(if $(filter 1,$(CONTAINER_HEADLESS)),,$(xhost_revoke))
 
 ## Rebuild the image without cache and recreate the container
 rebuild:

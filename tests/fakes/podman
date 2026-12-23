@@ -30,7 +30,11 @@ case "$1 ${2:-}" in
     shift # container name
     [ -e "$s/running" ] || exit 125
     case "$*" in
-    *"/dev/tcp/"*) [ "${FAKE_PORT:-open}" = open ] ;;
+    # FAKE_PORT=crash: the container dies while the port is probed
+    *"/dev/tcp/"*)
+        [ "${FAKE_PORT:-open}" != crash ] || rm -f "$s/running"
+        [ "${FAKE_PORT:-open}" = open ]
+        ;;
     # Process checks run for real against the fake /proc
     "sh -c grep "*) sh -c "${3//\/proc\//$FAKE_PROC/}" ;;
     "blender --background --python-exit-code"*)

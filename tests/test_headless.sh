@@ -33,6 +33,32 @@ container
 FAKE_PORT=closed run up MCP_TIMEOUT=1
 refused
 says "did not answer"
+says "The container is still running"
+
+# A container that died while waiting ends the wait at once: one probe only
+container stopped none 1
+FAKE_PORT=crash run start MCP_TIMEOUT=5
+refused
+says "did not answer: see 'make logs'"
+says "The container is no longer running"
+silent "still running"
+[ "$(grep -c /dev/tcp "$CALLS")" -eq 1 ] || fail "kept polling a dead container"
+
+# The timeout is a whole number of seconds; a leading zero is still decimal
+for value in "" abc 5s -1 1.5 "1 2"; do
+    container stopped none 1
+    run up "MCP_TIMEOUT=$value"
+    refused
+    says "MCP_TIMEOUT must be a whole number of seconds"
+    uncalled "podman start"
+done
+container stopped none 1
+MCP_TIMEOUT='' run up
+refused
+says "MCP_TIMEOUT must be"
+container stopped none 1
+run up MCP_TIMEOUT=08
+ok
 
 # --- 'blender' without a window
 server=(blender --online-mode --command blender_mcp --host localhost --port 10800)
