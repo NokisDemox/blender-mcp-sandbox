@@ -95,6 +95,7 @@ for state in running stopped; do
     container "$state" nvidia 0
     DISPLAY=:0 run start
     ok
+    uncalled "compose "
     called "$start"
     called "$grant"
     silent "GPU audit"
@@ -102,6 +103,7 @@ for state in running stopped; do
     container "$state" none 1
     run start
     ok
+    uncalled "compose "
     called "$start"
     says "Waiting for"
     uncalled xhost
@@ -111,6 +113,7 @@ done
 container stopped
 FAKE_RENDERER=llvmpipe DISPLAY=:0 run up
 refused
+uncalled "compose "
 says "GPU audit FAILED"
 
 # --- An explicit value cannot change the container
@@ -127,15 +130,18 @@ for target in up start; do
     container running
     run "$target" GPU=none
     refused
+    uncalled "compose "
     says "was created with GPU=nvidia"
     container running
     run "$target" HEADLESS=1
     refused
+    uncalled "compose "
     says "was created with HEADLESS=0"
     # A matching value is fine
     container stopped none 1
     run "$target" GPU=none HEADLESS=1
     ok
+    uncalled "compose "
 done
 
 # --- A stopped window container needs a usable display
@@ -153,6 +159,7 @@ for target in up start; do
         container stopped $labels
         remote "$target"
         refused
+        uncalled "compose "
         says "no usable display"
         uncalled "$start"
         uncalled xhost
@@ -160,13 +167,16 @@ for target in up start; do
     container stopped nvidia 0
     run "$target" HEADLESS=0
     refused
+    uncalled "compose "
     says "no usable display"
     container stopped nvidia 0
     WAYLAND_DISPLAY=wayland-0 run "$target"
     ok
+    uncalled "compose "
     container stopped nvidia 0
     FAKE_XHOST=fail DISPLAY=:0 run "$target"
     refused
+    uncalled "compose "
     uncalled "$start"
 done
 
@@ -175,12 +185,15 @@ for target in up start; do
     container running
     run "$target"
     ok
+    uncalled "compose "
     container running
     FAKE_XHOST=fail remote "$target"
     ok
+    uncalled "compose "
     container running
     run "$target" HEADLESS=0
     ok
+    uncalled "compose "
 done
 
 # --- A new image is only announced
@@ -204,6 +217,7 @@ for labels in "" "nvidia 0" "nvidia 1" "none 0" "none 1"; do
         container running $labels
         run "$target"
         ok
+        [ "$target" = down ] || uncalled "compose "
         uncalled xhost
         uncalled x11.yml
         uncalled wayland.yml
@@ -211,12 +225,14 @@ for labels in "" "nvidia 0" "nvidia 1" "none 0" "none 1"; do
         container running $labels
         FAKE_XHOST=fail remote "$target" GPU=none HEADLESS=1
         ok
+        [ "$target" = down ] || uncalled "compose "
         if [ "${labels#* }" = 1 ]; then uncalled xhost; else called "$revoke"; fi
     done
 done
 container running nvidia 0
 DISPLAY=:0 run stop
 ok
+uncalled "compose "
 called "podman stop blender_mcp_sandbox"
 called "$revoke"
 container running none 1
@@ -235,6 +251,7 @@ called "$revoke"
 container
 DISPLAY=:0 run start
 refused
+uncalled "compose "
 says "run 'make up'"
 uncalled xhost
 
