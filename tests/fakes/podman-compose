@@ -15,6 +15,10 @@ up)
     echo "${SANDBOX_HEADLESS:-}" >"$s/headless"
     echo "$AI_CONFIG" >"$s/ai"
     echo "${FAKE_CURRENT_IMAGE:-img1}" >"$s/image"
+    # The display variables the overrides in use would set
+    echo "SANDBOX_HEADLESS=${SANDBOX_HEADLESS:-}" >"$s/env"
+    case "$files" in *x11.yml*) echo "DISPLAY=${DISPLAY:-}" >>"$s/env" ;; esac
+    case "$files" in *wayland.yml*) echo "WAYLAND_DISPLAY=${WAYLAND_DISPLAY:-}" >>"$s/env" ;; esac
     ;;
 down) rm -f "$s"/* ;;
 esac

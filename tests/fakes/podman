@@ -12,6 +12,7 @@ case "$1 ${2:-}" in
     *sandbox.ai-config*) cat "$s/ai" ;;
     *Mounts*) echo volume ;;
     *.Image*) cat "$s/image" ;;
+    *.Config.Env*) cat "$s/env" ;;
     *) exit 1 ;;
     esac
     ;;

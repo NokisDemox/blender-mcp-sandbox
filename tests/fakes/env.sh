@@ -24,6 +24,12 @@ container() {
     echo "${3:-}" >"$FAKE_STATE/headless"
     echo isolated >"$FAKE_STATE/ai"
     echo img1 >"$FAKE_STATE/image"
+    created_with DISPLAY=:0
+}
+
+# The environment the container was created with, one NAME=value per argument
+created_with() {
+    printf '%s\n' PATH=/usr/bin "$@" >"$FAKE_STATE/env"
 }
 
 # A process in the container: $1: pid; $2: state; rest: command line

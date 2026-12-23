@@ -124,8 +124,10 @@ window. `GPU=none` with a window is **untested**; see
 
 `nvidia-smi` working does not prove that CDI is configured: if it isn't,
 `make up` fails; `make down && make up GPU=none` then starts without the
-GPU. A forwarded X display without `SSH_CONNECTION` set counts as a window:
-use `HEADLESS=1`.
+GPU (with a window this is untested). If `nvidia-smi -L` fails when a
+container is created, `auto` picks `GPU=none` and the GPU audit is skipped,
+so check `make config` if you expect the GPU. A forwarded X display without
+`SSH_CONNECTION` set counts as a window: use `HEADLESS=1`.
 
 Both variables are also read from the environment. If your shell already
 has a `GPU` or `HEADLESS` variable for something else, with another value,
@@ -145,6 +147,12 @@ A container keeps the modes it was created with. With `auto`:
   forwarded one such as `localhost:10.0` does not count). Start it from the
   desktop, or run `make down && make up` to recreate it without a window.
   A running one is left running.
+- A window container's display settings are fixed when it is created.
+  If it is **stopped** and your session's `DISPLAY` or `WAYLAND_DISPLAY`
+  differs (another display number, or a switch between Wayland and X11),
+  `up` and `start` do not start it: they name what differs and ask for
+  `make down && make up`, which recreates it for this session. A running or
+  windowless container is not checked.
 - `HEADLESS=0` with no local display is an error when creating or starting
   a container, and in `make rebuild` (before it removes anything).
 - `make down` removes the container; the next `make up` chooses the modes
@@ -249,6 +257,8 @@ overrides from your session; without one, no display socket is mounted:
 | `WAYLAND_DISPLAY` | `compose/wayland.yml` | only the Wayland socket, at `/run/user/<uid>/` |
 | `DISPLAY` | `compose/x11.yml` | `/tmp/.X11-unix` (ro) |
 
+The choice is made when the container is created and `make up` / `make
+start` do not change it, see [Existing containers](#existing-containers).
 Both are added on a Wayland session with XWayland. Only the Wayland
 socket is shared, not your whole `$XDG_RUNTIME_DIR` (no D-Bus, PipeWire,
 keyring, etc.). When `DISPLAY` is set, `make up` / `make start` grant X
@@ -383,8 +393,9 @@ container:
   `.git/config` of repos in `workspace/` run on host `git` commands. For a
   repo agents could have touched, check them, or run host git with
   `git -c core.hooksPath=/dev/null -c core.fsmonitor=false ...`.
-- Project agent configs (`opencode.json`, `.mcp.json`, `.claude/`) apply
-  if you start a host agent inside `workspace/`.
+- Project agent configs (`opencode.json`, `.mcp.json`, `.claude/`,
+  `CLAUDE.md`, `AGENTS.md`) apply if you start a host agent inside
+  `workspace/`.
 - Scripts, add-ons and `.blend` files with auto-run Python execute if you
   run or open them on the host.
 

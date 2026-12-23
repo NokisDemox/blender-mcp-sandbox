@@ -144,6 +144,22 @@ xhost_revoke = @if [ -n "$$DISPLAY" ] && command -v xhost >/dev/null; then \
 refuse_change = @[ -z "$2" ] || [ "$2" = "$3" ] \
 	|| { echo "$(CONTAINER) was created with $1=$3: run 'make down' first."; exit 1; }
 
+# A stopped window container keeps the display settings it was created with.
+# They are read from its environment; compose passes each one only if it is
+# set, so unset and empty are the same.
+check_display = @[ "$(CONTAINER_HEADLESS)" != 0 ] || $(running) || { \
+	env=$$($(CONTAINER_ENGINE) container inspect -f '{{range .Config.Env}}{{println .}}{{end}}' $(CONTAINER)) || exit 1; \
+	differs=; \
+	for name in DISPLAY WAYLAND_DISPLAY; do \
+		was=$$(printf '%s\n' "$$env" | sed -n "s/^$$name=//p"); \
+		now=$$(printenv "$$name"); \
+		[ "$$was" = "$$now" ] || { differs=1; \
+			echo "$$name: $(CONTAINER) was created with '$${was:-unset}', this session has '$${now:-unset}'."; }; \
+	done; \
+	[ -z "$$differs" ] || { \
+		echo "Run 'make down && make up' to recreate it for this session."; \
+		exit 1; }; }
+
 # Before 'up' or 'start' on an existing container
 define check_existing
 	$(call refuse_change,GPU,$(GPU_EXPLICIT),$(CONTAINER_GPU))
@@ -152,6 +168,7 @@ define check_existing
 		echo "$(CONTAINER) was created with a window, and there is no usable display here."; \
 		echo "Run 'make $@' from the desktop, or 'make down && make up' to recreate it without a window."; \
 		exit 1; }
+	$(check_display)
 endef
 
 require_window_display = @[ "$(HEADLESS_EXPLICIT)" != 0 ] || [ -n "$(USABLE_DISPLAY)" ] || { \

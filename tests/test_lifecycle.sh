@@ -170,6 +170,7 @@ for target in up start; do
     uncalled "compose "
     says "no usable display"
     container stopped nvidia 0
+    created_with WAYLAND_DISPLAY=wayland-0
     WAYLAND_DISPLAY=wayland-0 run "$target"
     ok
     uncalled "compose "
@@ -194,6 +195,121 @@ for target in up start; do
     run "$target" HEADLESS=0
     ok
     uncalled "compose "
+done
+
+# --- A stopped window container keeps its display settings
+# Run make $1 in a session with DISPLAY=$2 and WAYLAND_DISPLAY=$3 (- is unset)
+session() {
+    [ "$2" = - ] || export DISPLAY="$2"
+    [ "$3" = - ] || export WAYLAND_DISPLAY="$3"
+    run "$1"
+    unset DISPLAY WAYLAND_DISPLAY
+}
+# Stopped, unlabelled ($1 empty) or labelled, created in session $2, $3
+created_in() {
+    # shellcheck disable=SC2086
+    container stopped $1
+    local vars=()
+    [ "$2" = - ] || vars+=("DISPLAY=$2")
+    [ "$3" = - ] || vars+=("WAYLAND_DISPLAY=$3")
+    created_with "${vars[@]}"
+}
+differs() { # $@: variables that must be named
+    local name
+    refused
+    says "make down && make up"
+    for name in "$@"; do says "$name: blender_mcp_sandbox was created with"; done
+    uncalled "$start"
+    uncalled "compose "
+    uncalled xhost
+}
+for target in up start; do
+    for labels in "" "nvidia 0" "none 0"; do
+        # The same session is accepted: X11 only, Wayland only, both
+        for same in ":0 -" "- wayland-0" ":0 wayland-0"; do
+            read -r x w <<<"$same"
+            created_in "$labels" "$x" "$w"
+            session "$target" "$x" "$w"
+            ok
+            called "$start"
+        done
+        # Empty is the same as unset
+        created_in "$labels" :0 -
+        session "$target" :0 ""
+        ok
+        created_in "$labels" "" wayland-0
+        session "$target" - wayland-0
+        ok
+
+        created_in "$labels" :0 -
+        session "$target" :1 -
+        differs DISPLAY
+        says "was created with ':0', this session has ':1'."
+        created_in "$labels" - wayland-0
+        session "$target" - wayland-1
+        differs WAYLAND_DISPLAY
+        # Wayland to X11 and back
+        created_in "$labels" - wayland-0
+        session "$target" :0 -
+        differs DISPLAY WAYLAND_DISPLAY
+        created_in "$labels" :0 -
+        session "$target" - wayland-0
+        differs DISPLAY WAYLAND_DISPLAY
+        # One of two is gone, or has appeared
+        created_in "$labels" :0 wayland-0
+        session "$target" :0 -
+        differs WAYLAND_DISPLAY
+        silent "DISPLAY: blender_mcp_sandbox was created with ':0'"
+        created_in "$labels" :0 wayland-0
+        session "$target" - wayland-0
+        differs DISPLAY
+        created_in "$labels" :0 -
+        session "$target" :0 wayland-0
+        differs WAYLAND_DISPLAY
+    done
+
+    # Without a usable display, that message comes first
+    created_in "nvidia 0" :0 -
+    remote "$target"
+    refused
+    says "no usable display"
+    silent "was created with '"
+    uncalled xhost
+
+    # A running container and one without a window are never compared
+    created_in "nvidia 0" :0 -
+    touch "$FAKE_STATE/running"
+    session "$target" :1 wayland-0
+    ok
+    uncalled ".Config.Env"
+    created_in "none 1" - -
+    session "$target" :1 wayland-0
+    ok
+    called "$start"
+    uncalled ".Config.Env"
+
+    # Created by 'up', stopped, then used from the same and from another session
+    for same in ":0 -" "- wayland-0" ":0 wayland-0"; do
+        read -r x w <<<"$same"
+        container
+        session up "$x" "$w"
+        ok
+        session stop "$x" "$w"
+        ok
+        session "$target" "$x" "$w"
+        ok
+        called "$start"
+        session stop "$x" "$w"
+        session "$target" :7 "$w"
+        differs DISPLAY
+    done
+done
+# stop and down never compare
+for target in stop down; do
+    created_in "nvidia 0" :0 -
+    session "$target" :1 wayland-0
+    ok
+    uncalled ".Config.Env"
 done
 
 # --- A new image is only announced
