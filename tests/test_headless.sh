@@ -9,13 +9,13 @@ cd "$(dirname "$0")/.."
 # --- 'up' and 'start' without a window wait for the server
 for target in up start; do
     container stopped none 1
-    run "$target" MCP_TIMEOUT=5
+    run "$target" MCP_WAIT_TIMEOUT=5
     ok
     called "exec blender_mcp_sandbox timeout 2 bash -c"
     called "/dev/tcp/localhost/"
 
     container stopped none 1
-    FAKE_PORT=closed run "$target" MCP_TIMEOUT=1
+    FAKE_PORT=closed run "$target" MCP_WAIT_TIMEOUT=1
     refused
     says "did not answer: see 'make logs'"
     silent "GPU audit"
@@ -30,14 +30,14 @@ for target in up start; do
     uncalled /dev/tcp
 done
 container
-FAKE_PORT=closed run up MCP_TIMEOUT=1
+FAKE_PORT=closed run up MCP_WAIT_TIMEOUT=1
 refused
 says "did not answer"
 says "The container is still running"
 
 # A container that died while waiting ends the wait at once: one probe only
 container stopped none 1
-FAKE_PORT=crash run start MCP_TIMEOUT=5
+FAKE_PORT=crash run start MCP_WAIT_TIMEOUT=5
 refused
 says "did not answer: see 'make logs'"
 says "The container is no longer running"
@@ -47,18 +47,25 @@ silent "still running"
 # The timeout is a whole number of seconds; a leading zero is still decimal
 for value in "" abc 5s -1 1.5 "1 2"; do
     container stopped none 1
-    run up "MCP_TIMEOUT=$value"
+    run up "MCP_WAIT_TIMEOUT=$value"
     refused
-    says "MCP_TIMEOUT must be a whole number of seconds"
+    says "MCP_WAIT_TIMEOUT must be a whole number of seconds"
     uncalled "podman start"
 done
 container stopped none 1
-MCP_TIMEOUT='' run up
+MCP_WAIT_TIMEOUT='' run up
 refused
-says "MCP_TIMEOUT must be"
+says "MCP_WAIT_TIMEOUT must be"
 container stopped none 1
-run up MCP_TIMEOUT=08
+run up MCP_WAIT_TIMEOUT=08
 ok
+# MCP_TIMEOUT belongs to Claude Code, in milliseconds: make takes no notice
+for value in 30000 abc; do
+    container stopped none 1
+    MCP_TIMEOUT=$value run up
+    ok
+    says "(up to 120 s)"
+done
 
 # --- 'blender' without a window
 server=(blender --online-mode --command blender_mcp --host localhost --port 10800)
