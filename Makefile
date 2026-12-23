@@ -44,25 +44,28 @@ export HOST_GID  := $(shell id -g)
 export HOST_HOME := $(HOME)
 
 # base + engine + display + mode
-COMPOSE_FILES := -f compose/base.yml
+# Absolute paths: podman-compose 1.3.0 changes directory before opening the files.
+# Quoted, as the checkout path may have spaces. Assumes make runs from the repo root.
+COMPOSE_DIR   := $(CURDIR)/compose
+COMPOSE_FILES := -f "$(COMPOSE_DIR)/base.yml"
 ifeq ($(ENGINE_NAME),podman)
-COMPOSE_FILES += -f compose/podman.yml
+COMPOSE_FILES += -f "$(COMPOSE_DIR)/podman.yml"
 endif
 ifneq ($(WAYLAND_DISPLAY),)
-COMPOSE_FILES += -f compose/wayland.yml
+COMPOSE_FILES += -f "$(COMPOSE_DIR)/wayland.yml"
 endif
 ifneq ($(DISPLAY),)
-COMPOSE_FILES += -f compose/x11.yml
+COMPOSE_FILES += -f "$(COMPOSE_DIR)/x11.yml"
 endif
 ifeq ($(AI_CONFIG),host)
-COMPOSE_FILES += -f compose/hostconfig.yml
+COMPOSE_FILES += -f "$(COMPOSE_DIR)/hostconfig.yml"
 # Separate volumes per mode
 export CLAUDE_CONFIG_SRC   := host-claude-config
 export OPENCODE_CONFIG_SRC := host-opencode-config
 export OPENCODE_DATA_SRC   := host-opencode-data
 # Shared Claude login (only if it exists)
 ifneq ($(wildcard $(HOME)/.claude/.credentials.json),)
-COMPOSE_FILES += -f compose/hostlogin.yml
+COMPOSE_FILES += -f "$(COMPOSE_DIR)/hostlogin.yml"
 endif
 endif
 
@@ -172,7 +175,7 @@ config:
 	@echo "blender       $(BLENDER_VERSION), MCP $(MCP_VERSION)"
 	@echo "install       git=$(INSTALL_GIT) opencode=$(INSTALL_OPENCODE)$(if $(OPENCODE_VERSION),@$(OPENCODE_VERSION)) claude=$(INSTALL_CLAUDE)$(if $(CLAUDE_VERSION),@$(CLAUDE_VERSION))"
 	@echo "display       wayland=$(or $(WAYLAND_DISPLAY),-) x11=$(or $(DISPLAY),-)"
-	@echo "compose       $(COMPOSE_FILES)"
+	@echo 'compose       $(COMPOSE_FILES)'
 
 #@ Work inside the container
 
