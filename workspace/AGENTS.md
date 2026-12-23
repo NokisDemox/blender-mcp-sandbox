@@ -1,7 +1,7 @@
 # Working in the Blender sandbox
 
-First run `printenv SANDBOX_GPU SANDBOX_HEADLESS`. A rule section below applies
-only when its variable has the value in its title. Otherwise ignore it.
+First run `env | grep '^SANDBOX_'`. A rule section below applies only when the
+variable has the value in its title. Otherwise ignore it.
 
 ## If `SANDBOX_GPU=none` (no GPU)
 
@@ -17,5 +17,6 @@ only when its variable has the value in its title. Otherwise ignore it.
   switch tabs or jump to objects in the interface (`jump_to_*`).
 - The scene lives only in the running Blender: save the `.blend` in `/workspace`
   after each relevant change.
-- Separate `blender --background --python script.py` runs are fine. They must
-  not start a second MCP server.
+- Separate `blender --background --python script.py` runs (and the `*_for_cli`
+  MCP tools) are fine. They work on the saved file, not on the live scene, and
+  must not start a second MCP server.

@@ -7,14 +7,16 @@
 [![OpenCode](https://img.shields.io/badge/OpenCode-included-1F2937)](https://opencode.ai/)
 [![Claude Code](https://img.shields.io/badge/Claude_Code-included-D97757?logo=claude&logoColor=white)](https://www.anthropic.com/claude-code)
 [![Podman](https://img.shields.io/badge/Podman-rootless-892CA0?logo=podman&logoColor=white)](https://podman.io/)
-[![NVIDIA](https://img.shields.io/badge/GPU-NVIDIA_CDI-76B900?logo=nvidia&logoColor=white)](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/)
+[![NVIDIA](https://img.shields.io/badge/GPU-NVIDIA_CDI_(optional)-76B900?logo=nvidia&logoColor=white)](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue)](LICENSE)
 
 </div>
 
-GPU-accelerated, rootless container sandbox for **Blender 5.2.2** with the
+Rootless container sandbox for **Blender 5.2.2** with the
 **Blender MCP add-on 1.0.3**, plus **OpenCode** and **Claude Code** inside
-the container, both preconfigured to drive Blender through MCP.
+the container, both preconfigured to drive Blender through MCP. It uses an
+NVIDIA GPU and opens the Blender window when the machine has them, and also
+runs without either, for example [over SSH](#use-over-ssh).
 
 - All Blender work stays in `./workspace` (mounted as `/workspace`).
 - Everything runs as a **non-root user matching your host user**, so files
@@ -68,19 +70,21 @@ scratch and you log in inside the container (`/login` in Claude Code,
 
 ## Requirements
 
-- Linux with an NVIDIA GPU, the NVIDIA Container Toolkit and CDI
-  configured (`nvidia.com/gpu=all` must resolve).
+- Linux.
 - **Podman** (rootless) with `podman-compose` or `podman compose`. This is
   the tested setup. Docker with `docker compose` should work but is
   **untested**.
-- A Wayland or X11 desktop. Both are supported; tested on KDE Plasma 6
-  (Wayland, with XWayland for X11 fallback).
+- Optional, for GPU acceleration: an NVIDIA GPU, the NVIDIA Container
+  Toolkit and CDI configured (`nvidia.com/gpu=all` must resolve).
+- Optional, for the Blender window: a Wayland or X11 desktop. Both are
+  supported; tested on KDE Plasma 6 (Wayland, with XWayland for X11
+  fallback) before the [window modes](#gpu-and-window-modes) were added.
 
 ## Quickstart
 
 ```bash
 make build      # build the image for your user (first time: slow)
-make up         # start container + Blender GUI, print GPU audit
+make up         # start the container and Blender, run the GPU audit
 make opencode   # OpenCode in /workspace, Blender MCP ready
 make claude     # ...or Claude Code
 ```
@@ -92,7 +96,7 @@ Day to day:
 
 ```bash
 make stop / start      # pause / resume the same container
-make blender           # reopen Blender after closing its window
+make blender           # reopen the window, or restart the MCP server without one
 make shell             # bash as your user in /workspace (prints a status banner)
 make shell P=myproj    # ...in /workspace/myproj (also for opencode / claude)
 make rootshell         # root shell, see below
@@ -103,11 +107,111 @@ make down              # remove the container (logins and sessions are kept)
 make help              # all targets
 ```
 
+## GPU and window modes
+
+Two independent settings, both `auto` by default:
+
+| Variable | Values | What `auto` picks for a new container |
+|---|---|---|
+| `GPU` | `auto`, `nvidia`, `none` | `nvidia` if `nvidia-smi -L` works on the host, else `none` |
+| `HEADLESS` | `auto`, `1` (no window), `0` (window) | `1` in an SSH session (`SSH_CONNECTION` is set) or when neither `WAYLAND_DISPLAY` nor `DISPLAY` is set, else `0` |
+
+Force a mode on the command line when you create the container, e.g.
+`make up HEADLESS=1` or `make up GPU=none HEADLESS=1`. `make config` shows
+what would be used. An NVIDIA PC reached over SSH gets `nvidia` without a
+window. `GPU=none` with a window is **untested**; see
+[Limitations](#limitations) for what else has not been run.
+
+`nvidia-smi` working does not prove that CDI is configured: if it isn't,
+`make up` fails; `make down && make up GPU=none` then starts without the
+GPU. A forwarded X display without `SSH_CONNECTION` set counts as a window:
+use `HEADLESS=1`.
+
+Both variables are also read from the environment. If your shell already
+has a `GPU` or `HEADLESS` variable for something else, with another value,
+`make` stops with an error: unset it or pass the setting on the command
+line. `MCP_WAIT_TIMEOUT` is read the same way.
+
+### Existing containers
+
+A container keeps the modes it was created with. With `auto`:
+
+- `make up` and `make start` start it as it is, and `make stop` works in
+  any mode. They never recreate it.
+- An explicit `GPU` or `HEADLESS` that differs is refused by `up` and
+  `start`: run `make down` first.
+- A **stopped** container that has a window is not started without a local
+  display (`WAYLAND_DISPLAY` set, or `DISPLAY` starting with `:`; a
+  forwarded one such as `localhost:10.0` does not count). Start it from the
+  desktop, or run `make down && make up` to recreate it without a window.
+  A running one is left running.
+- `HEADLESS=0` with no local display is an error when creating or starting
+  a container, and in `make rebuild` (before it removes anything).
+- `make down` removes the container; the next `make up` chooses the modes
+  again.
+- A new image is **not** picked up by an existing container: after
+  `make build`, run `make down && make up` (`make up` prints a note).
+
+### Updating from an older image
+
+Images built before these modes existed ignore `HEADLESS` and `GPU` inside
+the container. Update with one of:
+
+```bash
+make rebuild                              # one command, no build cache
+make build && make down && make up        # uses the build cache
+```
+
+`make rebuild` removes the container and chooses the modes again, so over
+SSH it recreates a desktop container without a window. A container created
+before these modes counts as `nvidia` with a window.
+
+## Use over SSH
+
+Without a window, `make up` and `make start` run Blender in the background
+and wait up to `MCP_WAIT_TIMEOUT` seconds (default 120) for the MCP server. If it
+does not answer they exit with an error and leave the container as it is:
+see `make logs`. A machine without a GPU needs no NVIDIA driver or
+toolkit.
+
+To keep the container running after you log out, enable lingering once on
+the host (see [Limitations](#limitations)):
+
+```bash
+loginctl enable-linger $USER
+loginctl show-user $USER -p Linger     # Linger=yes
+```
+
+Then, in the SSH session:
+
+```bash
+make build
+make up
+make claude     # or make opencode
+```
+
+Agents use Blender through MCP as they do with a window: the add-on server
+runs in a background Blender (`blender --command blender_mcp`) on the same
+port. The scene lives in that process, so save it to `/workspace`; unsaved
+changes are lost when Blender or the container stops. Screenshots and the
+tools that move around the interface have no window to work with.
+
+The log line `MCP server started` can show up in `make logs` late, or not
+until the server stops; `make up` checks the port, not the log.
+
+## Agent rules
+
+`workspace/AGENTS.md` (imported by `workspace/CLAUDE.md`) tells the agents
+in the container what to avoid: rendering unless asked when there is no GPU,
+and screen-based tools when there is no window. Each rule depends on
+`SANDBOX_GPU` / `SANDBOX_HEADLESS`, which `make` sets in the container.
+These are instructions, not limits: nothing enforces them.
+
 ## Architecture
 
 ```mermaid
 flowchart LR
-    subgraph host["Host: NVIDIA GPU, Podman, Wayland / X11"]
+    subgraph host["Host: Podman; optional NVIDIA GPU and Wayland / X11"]
         gpu["GPU (CDI)"]
         display["Wayland socket<br/>/tmp/.X11-unix (ro)"]
         ws["./workspace"]
@@ -115,7 +219,7 @@ flowchart LR
 
         subgraph box["Container: your UID, no sudo, no published ports"]
             init["init (PID 1)"]
-            blender["Blender GUI<br/>MCP add-on :10800"]
+            blender["Blender (window or background)<br/>MCP add-on :10800"]
             bridge["blender-mcp bridge"]
             clients["OpenCode / Claude Code"]
             init --> blender
@@ -124,8 +228,8 @@ flowchart LR
         end
     end
 
-    gpu --> blender
-    display --> blender
+    gpu -. "GPU=nvidia" .-> blender
+    display -. "HEADLESS=0" .-> blender
     ws <-->|/workspace| blender
     ws <-->|/workspace| clients
     cfg -->|"copied at start (host mode)"| clients
@@ -137,7 +241,8 @@ to the host: all MCP clients run in the container.
 
 ## Display (Wayland and X11)
 
-The Makefile picks compose overrides from your session:
+For a container with a window (`HEADLESS=0`), the Makefile picks compose
+overrides from your session; without one, no display socket is mounted:
 
 | Host variable set | Override | Mounts |
 |---|---|---|
@@ -148,7 +253,13 @@ Both are added on a Wayland session with XWayland. Only the Wayland
 socket is shared, not your whole `$XDG_RUNTIME_DIR` (no D-Bus, PipeWire,
 keyring, etc.). When `DISPLAY` is set, `make up` / `make start` grant X
 access to your user only (`xhost +SI:localuser:<you>`) and `make stop` /
-`make down` revoke it.
+`make down` revoke it. The revoke works only from the desktop session:
+without `DISPLAY` nothing is revoked, and with a forwarded one it acts on
+the forwarded X server, so the grant on the desktop stays. A failed revoke
+only prints a note.
+
+The NVIDIA device and `__GLX_VENDOR_LIBRARY_NAME` are in
+`compose/nvidia.yml`, loaded only with `GPU=nvidia`.
 
 ## Container user and root access
 
@@ -262,7 +373,7 @@ host.
 | Copied config is readable in the container | That's the feature: same agents and settings | Sessions and history are excluded; keep secrets out of config files (use env vars or logins) |
 | `./workspace` is read-write from both sides | It's the shared project folder | Treat it like a cloned repo from someone else: review before running things from it on the host (see below) |
 | Open outbound network | Agents need providers, docs and package registries | Use `AI_CONFIG=isolated` for untrusted input or unattended runs |
-| X11 socket on X11 / XWayland sessions | Fallback display for Blender | Access is granted to your user only, while the container runs |
+| X11 socket on X11 / XWayland sessions (containers with a window only) | Fallback display for Blender | Access is granted to your user only; `make stop` / `make down` revoke it only when run from the desktop session. Use `HEADLESS=1` to mount no display at all |
 
 **`./workspace` is the one shared, writable path.** Anything there that
 a host program executes or loads as config can carry code out of the
@@ -294,6 +405,9 @@ Defaults live in the `Makefile`; override them on the command line, e.g.
 | `BLENDER_SHA256` | pinned | sha256 of the Blender tarball; bump with `BLENDER_VERSION` |
 | `MCP_SHA256` | pinned | sha256 of the MCP add-on zip; bump with `MCP_VERSION` |
 | `AI_CONFIG` | `host` | `host` (copy host AI config in) or `isolated` (nothing from the host) |
+| `GPU` | `auto` | `auto`, `nvidia` or `none`, see [modes](#gpu-and-window-modes) |
+| `HEADLESS` | `auto` | `auto`, `1` or `0`, see [modes](#gpu-and-window-modes) |
+| `MCP_WAIT_TIMEOUT` | `120` | Seconds `up` / `start` wait for the MCP server without a window |
 | `INSTALL_GIT` | `1` | Install git |
 | `INSTALL_OPENCODE` | `1` | Install OpenCode |
 | `INSTALL_CLAUDE` | `1` | Install Claude Code |
@@ -308,17 +422,18 @@ The image user always comes from whoever runs `make`. Run compose through
 ### Blender preferences
 
 `docker/startup_init.py` sets: online access on, MCP add-on enabled on
-`localhost:10800` with autostart, Cycles on CUDA with GPU devices enabled,
-render output `/workspace/renders`. It runs at build and again at every
-container start (GPU devices are only visible at runtime). Prefs live in
-`/opt/blender-user` inside the image; change them in the script and
-`make rebuild`, not by hand.
+`localhost:10800` with autostart, Cycles on CUDA with GPU devices enabled
+(CPU if there are none), render output `/workspace/renders`. It runs at
+build and again at every container start (GPU devices are only visible at
+runtime). Prefs live in `/opt/blender-user` inside the image; change them in
+the script and `make rebuild`, not by hand.
 
 ### Lifecycle
 
-PID 1 is init, not Blender. Closing Blender does **not** stop the
-container or AI sessions; `make blender` reopens it. Only one Blender runs
-at a time (the add-on owns port 10800).
+PID 1 is init, not Blender. Closing Blender or a Blender crash does **not**
+stop the container or AI sessions; `make blender` reopens the window, or
+restarts the MCP server without one (log: `/tmp/blender-mcp.log` in the
+container). Only one Blender serves MCP at a time (it owns port 10800).
 
 ## Verification
 
@@ -326,9 +441,23 @@ at a time (the add-on owns port 10800).
 make audit
 ```
 
-Prints the vendor and renderer Blender sees and exits non-zero unless it
-is NVIDIA (`make up` runs it too). `llvmpipe` / `softpipe` means
-acceleration failed; check CDI and the display overrides (`make config`).
+`make up` runs it too. It follows the modes of the container, not of your
+session:
+
+| Container | What it does |
+|---|---|
+| `GPU=nvidia` with a window | prints the vendor and renderer Blender sees; fails unless NVIDIA. `llvmpipe` / `softpipe` means acceleration failed |
+| `GPU=nvidia` without a window | lists the Cycles GPU devices; fails if there are none |
+| `GPU=none` | says it was skipped and succeeds |
+
+If it fails, check CDI and `make config`.
+
+Tests (plain shell with fake host tools; they need `bash`, `make`, `git`
+and `python3`, but no GPU, display or container):
+
+```bash
+bash tests/run.sh
+```
 
 Ownership: `make shell`, `id` shows your user; `touch /workspace/x` is
 owned by you on the host.
@@ -348,7 +477,15 @@ Update the defaults in the `Makefile`, `compose/base.yml` and
 
 ## Limitations
 
-- NVIDIA only; no AMD or software rendering.
+- GPU acceleration is NVIDIA only; no AMD. Without a GPU, tiny Cycles CPU
+  and EEVEE (through Mesa) renders worked without a window, EEVEE much
+  slower; nothing larger was tried.
+- `GPU=none` with a window is untested.
+- Not verified yet: NVIDIA, with or without a window, has not been run since
+  these modes were added, and neither surviving an SSH logout with linger
+  nor a full agent session without a window has been checked.
+- Run `make` from the repo root. The checkout path may contain spaces, but
+  not `'`, `$` or backticks.
 - No audio: ALSA goes to a null sink and OpenCode sounds are off in the
   container.
 - Podman tested; Docker untested. Rootless Docker gives wrong file
