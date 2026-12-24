@@ -124,7 +124,7 @@ for labels in "" "nvidia 0"; do
     run blender
     ok
     called "exec blender > /tmp/blender-gui.log 2>&1"
-    uncalled blender_mcp\ --host
+    uncalled "blender_mcp --host"
 done
 
 container stopped none 1

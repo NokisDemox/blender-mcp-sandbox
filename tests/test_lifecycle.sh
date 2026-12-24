@@ -396,10 +396,7 @@ uncalled "compose "
 
 # --- purge of a window container with no display
 container running
-label="make purge"
-: >"$CALLS"
-status=0
-out=$(echo y | timeout 30 make --no-print-directory AI_CONFIG=isolated purge 2>&1) || status=$?
+run purge <<<y
 ok
 called "compose down -v"
 uncalled x11.yml
