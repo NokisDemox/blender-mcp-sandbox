@@ -137,8 +137,19 @@ endef
 # A failed grant is only fatal if the container still has to be started.
 xhost_grant = @if [ -n "$$DISPLAY" ] && command -v xhost >/dev/null; then \
 	xhost +$(XHOST_USER) >/dev/null || $(running); fi
-xhost_revoke = @if [ -n "$$DISPLAY" ] && command -v xhost >/dev/null; then \
+revoke_cmd = if [ -n "$$DISPLAY" ] && command -v xhost >/dev/null; then \
 	xhost -$(XHOST_USER) >/dev/null || echo "Note: could not revoke the X access; ignored."; fi
+xhost_revoke = @$(revoke_cmd)
+
+# The engine can stop a container and still report an error (failed cleanup),
+# so the state decides. X access is revoked either way.
+stop_container = @status=0; $(CONTAINER_ENGINE) stop $(CONTAINER) || status=$$?; \
+	$(if $(filter 0,$(CONTAINER_HEADLESS)),$(revoke_cmd);) \
+	[ "$$status" -eq 0 ] || \
+	case "$$($(CONTAINER_ENGINE) container inspect -f '{{.State.Status}}' $(CONTAINER) 2>/dev/null)" in \
+		exited|stopped) echo "Note: the container did stop; the engine's error above is only a warning." ;; \
+		*) exit "$$status" ;; \
+	esac
 
 # An explicit mode ($2) cannot change the existing container's ($3); $1: name
 refuse_change = @[ -z "$2" ] || [ "$2" = "$3" ] \
@@ -302,8 +313,8 @@ sync:
 
 ## Stop the container (kept)
 stop:
-	$(CONTAINER_ENGINE) stop $(CONTAINER)
-	$(if $(filter 0,$(CONTAINER_HEADLESS)),$(xhost_revoke))
+	@echo '$(CONTAINER_ENGINE) stop $(CONTAINER)'
+	$(stop_container)
 
 ## Remove the container (volumes with logins and sessions are kept)
 # Revoke unless it is known to have no window: a failed 'up' may leave a grant

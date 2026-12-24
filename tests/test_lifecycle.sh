@@ -363,6 +363,52 @@ DISPLAY=:0 run down
 ok
 called "$revoke"
 
+# --- The engine's stop reports an error
+unset FAKE_STOP FAKE_STATUS
+note="the container did stop"
+# Stopped all the same: a warning. X access is revoked for a window only.
+for labels in "" "nvidia 0" "nvidia 1" "none 0" "none 1"; do
+    for state in exited stopped; do
+        # shellcheck disable=SC2086
+        container running $labels
+        FAKE_STOP=cleanup FAKE_STATUS=$state DISPLAY=:0 run stop
+        ok
+        says "Error: fake cleanup failure"
+        says "$note"
+        if [ "${labels#* }" = 1 ]; then uncalled xhost; else called "$revoke"; fi
+    done
+done
+# A failed revoke stays non-fatal
+container running nvidia 0
+FAKE_STOP=cleanup FAKE_XHOST=fail DISPLAY=:0 run stop
+ok
+says "could not revoke"
+says "$note"
+# Still running, not fully stopped, or unknown: an error, X access revoked anyway
+for case in "stuck " "cleanup paused" "cleanup stopping" "cleanup unreadable"; do
+    read -r stop state <<<"$case"
+    container running nvidia 0
+    FAKE_STOP=$stop FAKE_STATUS=$state DISPLAY=:0 run stop
+    refused
+    says "Error: fake $stop failure"
+    silent "$note"
+    called "$revoke"
+done
+# No container
+container
+DISPLAY=:0 run stop
+refused
+says "no such container"
+silent "$note"
+uncalled xhost
+# A normal stop prints the command and nothing else, and asks for no state
+container running nvidia 0
+DISPLAY=:0 run stop
+ok
+[[ $out == *"podman stop blender_mcp_sandbox" && $out != *$'\n'* ]] || fail "unexpected output"
+uncalled "State.Status"
+called "$revoke"
+
 # 'start' with nothing to start
 container
 DISPLAY=:0 run start
