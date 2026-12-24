@@ -77,8 +77,9 @@ scratch and you log in inside the container (`/login` in Claude Code,
 - Optional, for GPU acceleration: an NVIDIA GPU, the NVIDIA Container
   Toolkit and CDI configured (`nvidia.com/gpu=all` must resolve).
 - Optional, for the Blender window: a Wayland or X11 desktop. Both are
-  supported; tested on KDE Plasma 6 (Wayland, with XWayland for X11
-  fallback) before the [window modes](#gpu-and-window-modes) were added.
+  supported. Tested on KDE Plasma 6 (Wayland, with XWayland for X11
+  fallback) before the [window modes](#gpu-and-window-modes) were added,
+  and since then on an NVIDIA desktop.
 
 ## Quickstart
 
@@ -495,9 +496,11 @@ Update the defaults in the `Makefile`, `compose/base.yml` and
   and EEVEE (through Mesa) renders worked without a window, EEVEE much
   slower; nothing larger was tried.
 - `GPU=none` with a window is untested.
-- Not verified yet: NVIDIA, with or without a window, has not been run since
-  these modes were added, and a full OpenCode session without a window has
-  not been checked.
+- If Podman reports an error but the container did stop, `make stop` shows
+  the error, adds a note and succeeds.
+- Not verified yet: the display settings check after a real change of
+  session, containers created before the window modes, OpenCode without a
+  window, and whether agents follow the [agent rules](#agent-rules).
 - Run `make` from the repo root. The checkout path may contain spaces, but
   not `'`, `$` or backticks.
 - No audio: ALSA goes to a null sink and OpenCode sounds are off in the
