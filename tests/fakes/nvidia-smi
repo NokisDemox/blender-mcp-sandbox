@@ -1,0 +1,4 @@
+#!/bin/bash
+# FAKE_NVIDIA=ok: a GPU; 127: as if not installed; unset: the driver fails.
+[ "${FAKE_NVIDIA:-}" = ok ] && exit 0
+exit "${FAKE_NVIDIA:-9}"

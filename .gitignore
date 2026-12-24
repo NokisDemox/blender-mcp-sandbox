@@ -56,11 +56,13 @@ eggs/
 *.blend4
 *.blend5
 
-# User work: everything in workspace/ except the shipped MCP wiring
+# User work: everything in workspace/ except the shipped MCP wiring and agent rules
 workspace/*
 !workspace/.gitkeep
 !workspace/opencode.json
 !workspace/.mcp.json
+!workspace/AGENTS.md
+!workspace/CLAUDE.md
 
 # Blender temporary files
 quit.blend

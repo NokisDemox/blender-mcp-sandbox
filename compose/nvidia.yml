@@ -1,0 +1,7 @@
+# GPU=nvidia: the host's NVIDIA GPUs through CDI.
+services:
+  blender-mcp:
+    environment:
+      - __GLX_VENDOR_LIBRARY_NAME=nvidia
+    devices:
+      - nvidia.com/gpu=all

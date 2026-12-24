@@ -1,0 +1,68 @@
+#!/bin/bash
+# Fake engine: keeps one container's state in $FAKE_STATE and logs each call.
+echo "podman $*" >>"$CALLS"
+s=$FAKE_STATE
+
+case "$1 ${2:-}" in
+"container inspect")
+    [ -e "$s/exists" ] || exit 125
+    case "$4" in
+    # FAKE_STATUS: report this state instead; 'unreadable': the query fails
+    *State.Status*)
+        [ "${FAKE_STATUS:-}" != unreadable ] || exit 125
+        if [ -n "${FAKE_STATUS:-}" ]; then echo "$FAKE_STATUS"
+        elif [ -e "$s/running" ]; then echo running
+        else echo exited; fi
+        ;;
+    *State.Running*) if [ -e "$s/running" ]; then echo true; else echo false; fi ;;
+    found*) echo "found gpu=$(cat "$s/gpu") headless=$(cat "$s/headless")" ;;
+    *sandbox.ai-config*) cat "$s/ai" ;;
+    *Mounts*) echo volume ;;
+    *.Image*) cat "$s/image" ;;
+    *.Config.Env*) cat "$s/env" ;;
+    *) exit 1 ;;
+    esac
+    ;;
+"image inspect") echo "${FAKE_CURRENT_IMAGE:-img1}" ;;
+"start "*)
+    [ -e "$s/exists" ] || exit 125
+    touch "$s/running"
+    ;;
+"stop "*)
+    [ -e "$s/exists" ] || { echo "Error: no such container" >&2; exit 125; }
+    # FAKE_STOP=cleanup: stops, then reports an error; stuck: error, keeps running
+    [ "${FAKE_STOP:-}" = stuck ] || rm -f "$s/running"
+    [ -z "${FAKE_STOP:-}" ] || { echo "Error: fake $FAKE_STOP failure" >&2; exit 125; }
+    ;;
+"exec "*)
+    shift
+    while [[ $1 == -* ]]; do
+        case "$1" in -w | -e | -u) shift ;; esac
+        shift
+    done
+    shift # container name
+    [ -e "$s/running" ] || exit 125
+    case "$*" in
+    # FAKE_PORT=crash: the container dies while the port is probed
+    *"/dev/tcp/"*)
+        [ "${FAKE_PORT:-open}" != crash ] || rm -f "$s/running"
+        [ "${FAKE_PORT:-open}" = open ]
+        ;;
+    # Process checks run for real against the fake /proc
+    "sh -c grep "*) sh -c "${3//\/proc\//$FAKE_PROC/}" ;;
+    "blender --background --python-exit-code"*)
+        case "${FAKE_CYCLES:-ok}" in
+        ok) echo "[GPU Audit] Cycles GPU devices: fake-gpu" ;;
+        none)
+            echo "[GPU Audit] Cycles GPU devices: none"
+            exit 1
+            ;;
+        silent) echo "no such script" ;;
+        esac
+        ;;
+    "blender --background --python-expr"*)
+        echo "[GPU audit] fake | ${FAKE_RENDERER:-NVIDIA fake}"
+        ;;
+    esac
+    ;;
+esac
