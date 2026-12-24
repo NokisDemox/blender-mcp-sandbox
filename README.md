@@ -183,12 +183,15 @@ see `make logs`. A machine without a GPU needs no NVIDIA driver or
 toolkit.
 
 To keep the container running after you log out, enable lingering once on
-the host (see [Limitations](#limitations)):
+the host:
 
 ```bash
 loginctl enable-linger $USER
 loginctl show-user $USER -p Linger     # Linger=yes
 ```
+
+Enabling it may need `sudo`, for example on a minimal Debian reached over
+SSH, where the first command otherwise fails with "Access denied".
 
 Then, in the SSH session:
 
@@ -259,14 +262,14 @@ overrides from your session; without one, no display socket is mounted:
 
 The choice is made when the container is created and `make up` / `make
 start` do not change it, see [Existing containers](#existing-containers).
-Both are added on a Wayland session with XWayland. Only the Wayland
-socket is shared, not your whole `$XDG_RUNTIME_DIR` (no D-Bus, PipeWire,
-keyring, etc.). When `DISPLAY` is set, `make up` / `make start` grant X
-access to your user only (`xhost +SI:localuser:<you>`) and `make stop` /
-`make down` revoke it. The revoke works only from the desktop session:
-without `DISPLAY` nothing is revoked, and with a forwarded one it acts on
-the forwarded X server, so the grant on the desktop stays. A failed revoke
-only prints a note.
+Both overrides are added on a Wayland session with XWayland. Only the
+Wayland socket is shared, not your whole `$XDG_RUNTIME_DIR` (no D-Bus,
+PipeWire, keyring, etc.). When `DISPLAY` is set, `make up` / `make start`
+grant X access to your user only (`xhost +SI:localuser:<you>`) and
+`make stop` / `make down` revoke it. The revoke works only from the
+desktop session: without `DISPLAY` nothing is revoked, and with a
+forwarded one it acts on the forwarded X server, so the grant on the
+desktop stays. A failed revoke only prints a note.
 
 The NVIDIA device and `__GLX_VENDOR_LIBRARY_NAME` are in
 `compose/nvidia.yml`, loaded only with `GPU=nvidia`.
@@ -463,8 +466,8 @@ session:
 
 If it fails, check CDI and `make config`.
 
-Tests (plain shell with fake host tools; they need `bash`, `make`, `git`
-and `python3`, but no GPU, display or container):
+Tests (plain shell with fake host tools; they need `bash`, `make` and
+`python3`, but no GPU, display or container):
 
 ```bash
 bash tests/run.sh
@@ -493,8 +496,8 @@ Update the defaults in the `Makefile`, `compose/base.yml` and
   slower; nothing larger was tried.
 - `GPU=none` with a window is untested.
 - Not verified yet: NVIDIA, with or without a window, has not been run since
-  these modes were added, and neither surviving an SSH logout with linger
-  nor a full agent session without a window has been checked.
+  these modes were added, and a full OpenCode session without a window has
+  not been checked.
 - Run `make` from the repo root. The checkout path may contain spaces, but
   not `'`, `$` or backticks.
 - No audio: ALSA goes to a null sink and OpenCode sounds are off in the
